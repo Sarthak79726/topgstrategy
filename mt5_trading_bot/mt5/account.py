@@ -21,9 +21,17 @@ class AccountManager:
             logger.error("Failed to retrieve MT5 account info")
             return None
 
+        trade_mode_val = getattr(info, "trade_mode", 0)
+        mode_map = {0: "DEMO", 1: "CONTEST", 2: "REAL"}
+        trade_mode_name = mode_map.get(trade_mode_val, f"UNKNOWN({trade_mode_val})")
+
         return {
             "login": info.login,
-            "trade_mode": info.trade_mode,
+            "trade_mode": trade_mode_val,
+            "trade_mode_name": trade_mode_name,
+            "is_demo": trade_mode_val == 0,
+            "is_real": trade_mode_val == 2,
+            "server": getattr(info, "server", ""),
             "company": info.company,
             "currency": info.currency,
             "balance": info.balance,

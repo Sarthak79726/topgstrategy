@@ -141,28 +141,51 @@ def cmd_backtest(config: Config, bars: int = 2000):
 
 def cmd_paper(config: Config):
     """Run safe paper / dry-run trading mode."""
+    logger.info("Executing trading loop in SAFE PAPER mode (simulation / order_send blocked).")
+    config.EXECUTION_MODE = "PAPER"
     config.PAPER_MODE = True
     config.DRY_RUN = True
+    config.ENABLE_TRADING = False
     runner = LiveTradingLoop(config, dry_run=True)
     runner.start()
 
+def cmd_demo(config: Config):
+    """Run bot in DEMO execution mode (order_send enabled on MT5 Demo account)."""
+    logger.info("Executing trading loop in DEMO mode (order_send enabled on Demo account).")
+    config.EXECUTION_MODE = "DEMO"
+    config.PAPER_MODE = False
+    config.DRY_RUN = False
+    config.ENABLE_TRADING = True
+    runner = LiveTradingLoop(config, dry_run=False)
+    runner.start()
+
 def cmd_live(config: Config, confirm_live: bool = False, dry_run: bool = True):
-    """Run live loop in dry-run or real execution mode."""
-    if dry_run:
-        logger.info("Executing Live Loop in SAFE DRY-RUN mode (order_send() blocked).")
-        config.PAPER_MODE = True
-        config.DRY_RUN = True
-        runner = LiveTradingLoop(config, dry_run=True)
-        runner.start()
-    else:
-        if not confirm_live:
-            logger.error("🛑 LIVE TRADING BLOCKED: You must specify --confirm-live flag to execute real trades.")
-            sys.exit(1)
-        config.PAPER_MODE = False
-        config.DRY_RUN = False
-        config.ENABLE_TRADING = True
-        runner = LiveTradingLoop(config, dry_run=False)
-        runner.start(confirm_live=True)
+    """Run live real-money execution mode with strict verification and fail-closed safety."""
+    if dry_run or not confirm_live:
+        logger.warning("🛑 LIVE command invoked without --confirm-live. Defaulting safely to PAPER mode.")
+        cmd_paper(config)
+        return
+
+    config.CONFIRM_LIVE = True
+    mode = config.EXECUTION_MODE.upper()
+
+    if mode == "DEMO":
+        logger.info("Notice: EXECUTION_MODE is configured as DEMO. Running on MT5 Demo account.")
+        cmd_demo(config)
+        return
+    elif mode == "PAPER":
+        logger.info("Notice: EXECUTION_MODE is configured as PAPER. Running in PAPER mode.")
+        cmd_paper(config)
+        return
+
+    # Real money LIVE mode
+    logger.info("⚡ Executing in REAL-MONEY LIVE mode (order_send ENABLED on Real Account).")
+    config.EXECUTION_MODE = "LIVE"
+    config.PAPER_MODE = False
+    config.DRY_RUN = False
+    config.ENABLE_TRADING = True
+    runner = LiveTradingLoop(config, dry_run=False)
+    runner.start(confirm_live=True)
 
 def cmd_validate(config: Config):
     """Run Pine Script vs Python fidelity validation."""
@@ -200,16 +223,32 @@ def cmd_web():
 
     start_web_server(port)
 
+def cmd_watchdog(config: Config, confirm_live: bool = False, dry_run: Optional[bool] = None):
+    """Run bot supervised by Watchdog with crash recovery and single-instance protection."""
+    from .watchdog import BotSupervisor
+    supervisor = BotSupervisor(config, dry_run=dry_run, confirm_live=confirm_live)
+    supervisor.run()
+
+def cmd_status():
+    """Print status of MT5 bot, terminal process, account, and open positions."""
+    from .status import print_bot_status
+    print_bot_status()
+
 def main():
     parser = argparse.ArgumentParser(description="Python MT5 Trading Bot - Pine Script Translation System")
-    parser.add_argument("command", choices=["test-connection", "backtest", "paper", "live", "validate", "test", "web"],
+    parser.add_argument("command", choices=["test-connection", "backtest", "paper", "demo", "live", "validate", "test", "web", "watchdog", "status"],
                         help="Action command to execute.")
-    parser.add_argument("--confirm-live", action="store_true", help="Explicit confirmation flag required for live real trading.")
-    parser.add_argument("--dry-run", action="store_true", default=True, help="Run live loop in safe dry-run mode (order_send blocked).")
-    parser.add_argument("--bars", type=int, default=2000, help="Number of historical bars for backtesting.")
+    parser.add_argument("--mode", choices=["PAPER", "DEMO", "LIVE", "paper", "demo", "live"],
+                        help="Override EXECUTION_MODE (PAPER, DEMO, or LIVE).")
+    parser.add_argument("--confirm-live", action="store_true", help="Explicit confirmation flag required for live real-money trading.")
+    parser.add_argument("--dry-run", action="store_true", default=False, help="Run live loop in safe dry-run mode (order_send blocked).")
+    parser.add_argument("--bars", type=int, default=1000, help="Number of historical bars for backtesting or warmup.")
 
     args = parser.parse_args()
     config = Config()
+
+    if args.mode:
+        config.EXECUTION_MODE = args.mode.upper()
 
     if args.command == "test-connection":
         cmd_test_connection(config)
@@ -217,17 +256,20 @@ def main():
         cmd_backtest(config, args.bars)
     elif args.command == "paper":
         cmd_paper(config)
+    elif args.command == "demo":
+        cmd_demo(config)
     elif args.command == "live":
-        is_dry = True if not args.confirm_live else False
-        cmd_live(config, confirm_live=args.confirm_live, dry_run=is_dry)
+        cmd_live(config, confirm_live=args.confirm_live, dry_run=args.dry_run)
     elif args.command == "validate":
         cmd_validate(config)
     elif args.command == "test":
         cmd_test()
     elif args.command == "web":
         cmd_web()
-
-
+    elif args.command == "watchdog":
+        cmd_watchdog(config, confirm_live=args.confirm_live, dry_run=args.dry_run if args.dry_run else None)
+    elif args.command == "status":
+        cmd_status()
 
 if __name__ == "__main__":
     main()

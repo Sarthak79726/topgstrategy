@@ -46,7 +46,8 @@ class StrategyEngine:
                  max_bars: int = 12000, zone_body_pct: float = 1.0,
                  tap_source: str = "TapByWick", stop_on_tap: bool = True,
                  stop_iss_34_by_wick_tap: bool = True, default_rr: float = 2.0,
-                 default_sl_pips: float = 50.0):
+                 default_sl_pips: float = 50.0, use_ema_filter: bool = False,
+                 show_fvg: bool = True, show_ob: bool = False, fvg_require_alignment: bool = True):
 
         self.symbol = symbol
         self.timeframe = timeframe
@@ -57,6 +58,10 @@ class StrategyEngine:
         self.stop_iss_34_by_wick_tap = stop_iss_34_by_wick_tap
         self.default_rr = default_rr
         self.default_sl_pips = default_sl_pips
+        self.use_ema_filter = use_ema_filter
+        self.show_fvg = show_fvg
+        self.show_ob = show_ob
+        self.fvg_require_alignment = fvg_require_alignment
 
         self.state = StrategyState()
         self.signals: List[TradingSignal] = []
@@ -123,15 +128,16 @@ class StrategyEngine:
             bear_dual_choch = (self.state.lastChochSide == -1) and (not self.state.issOrTjlSinceChoch)
             if bear_dual_choch:
                 promote_last_choch_levels_to_best(self.state.levels, self.state.lastQmlLeft, bar_idx)
-            elif self.state.tjl1Set:
+            else:
                 freeze_previous_choch_levels(self.state.levels)
                 # Form QML and SBR/RBS levels
                 qml_top, qml_bot = candle_zone(self.state.lastCH.o, self.state.lastCH.c, self.state.lastCH.h, self.state.lastCH.l, True, self.zone_body_pct)
-                add_level(self.state.levels, self.state.lastCH.bar, self.state.lastCH.o, self.state.lastCH.c, self.state.lastCH.h, self.state.lastCH.l, True, "red", "SELL QML", 7, bar_idx, bar_idx, self.zone_body_pct)
                 add_level(self.state.levels, self.state.lastCL.bar, self.state.lastCL.o, self.state.lastCL.c, self.state.lastCL.h, self.state.lastCL.l, False, "maroon", "SBR", 3, bar_idx, bar_idx, self.zone_body_pct)
-                self.state.lastQmlLeft = self.state.lastCH.bar
-                self.state.lastQmlTop = qml_top
-                self.state.lastQmlBot = qml_bot
+                if self.state.tjl1Set:
+                    add_level(self.state.levels, self.state.lastCH.bar, self.state.lastCH.o, self.state.lastCH.c, self.state.lastCH.h, self.state.lastCH.l, True, "red", "SELL QML", 7, bar_idx, bar_idx, self.zone_body_pct)
+                    self.state.lastQmlLeft = self.state.lastCH.bar
+                    self.state.lastQmlTop = qml_top
+                    self.state.lastQmlBot = qml_bot
 
             self.state.trend = -1
             self.state.phase = 1
@@ -153,15 +159,16 @@ class StrategyEngine:
             bull_dual_choch = (self.state.lastChochSide == 1) and (not self.state.issOrTjlSinceChoch)
             if bull_dual_choch:
                 promote_last_choch_levels_to_best(self.state.levels, self.state.lastQmlLeft, bar_idx)
-            elif self.state.tjl1Set:
+            else:
                 freeze_previous_choch_levels(self.state.levels)
                 # Form QML and RBS/SBR levels
                 qml_top, qml_bot = candle_zone(self.state.lastCL.o, self.state.lastCL.c, self.state.lastCL.h, self.state.lastCL.l, False, self.zone_body_pct)
-                add_level(self.state.levels, self.state.lastCL.bar, self.state.lastCL.o, self.state.lastCL.c, self.state.lastCL.h, self.state.lastCL.l, False, "green", "BUY QML", 7, bar_idx, bar_idx, self.zone_body_pct)
                 add_level(self.state.levels, self.state.lastCH.bar, self.state.lastCH.o, self.state.lastCH.c, self.state.lastCH.h, self.state.lastCH.l, True, "lime", "RBS", 4, bar_idx, bar_idx, self.zone_body_pct)
-                self.state.lastQmlLeft = self.state.lastCL.bar
-                self.state.lastQmlTop = qml_top
-                self.state.lastQmlBot = qml_bot
+                if self.state.tjl1Set:
+                    add_level(self.state.levels, self.state.lastCL.bar, self.state.lastCL.o, self.state.lastCL.c, self.state.lastCL.h, self.state.lastCL.l, False, "green", "BUY QML", 7, bar_idx, bar_idx, self.zone_body_pct)
+                    self.state.lastQmlLeft = self.state.lastCL.bar
+                    self.state.lastQmlTop = qml_top
+                    self.state.lastQmlBot = qml_bot
 
             self.state.trend = 1
             self.state.phase = 1
@@ -194,6 +201,8 @@ class StrategyEngine:
                     if l_c < self.state.runLow.lvl:
                         self.state.runLow = make_snap_current(bar_idx, o_c, c_c, h_c, l_c, l_c)
                     if red_c and bearish_shift:
+                        self.state.lastCH = make_snap_at_bar(self.state.runHigh.bar, self.state.runHigh.lvl, df, bar_idx)
+                        self.state.lastCHSet = True
                         self.state.phase = 2
                         self.state.runLow = make_snap_current(bar_idx, o_c, c_c, h_c, l_c, l_c)
 
@@ -235,6 +244,8 @@ class StrategyEngine:
                     if h_c > self.state.runHigh.lvl:
                         self.state.runHigh = make_snap_current(bar_idx, o_c, c_c, h_c, l_c, h_c)
                     if green_c and bullish_shift:
+                        self.state.lastCL = make_snap_at_bar(self.state.runLow.bar, self.state.runLow.lvl, df, bar_idx)
+                        self.state.lastCLSet = True
                         self.state.phase = 2
                         self.state.runHigh = make_snap_current(bar_idx, o_c, c_c, h_c, l_c, h_c)
 
@@ -270,8 +281,10 @@ class StrategyEngine:
         update_iss_state(self.state, bar_idx, o_c, c_c, h_c, l_c, bullish_shift, bearish_shift, df, True, self.zone_body_pct)
 
         # 5. Update FVG & Order Blocks
-        update_fvg(self.state, df, bar_idx)
-        update_order_blocks(self.state, df, bar_idx)
+        if self.show_fvg:
+            update_fvg(self.state, df.iloc[:i+1], bar_idx, show_fvg=True, tap_source=self.tap_source)
+        if self.show_ob:
+            update_order_blocks(self.state, df.iloc[:i+1], bar_idx, show_ob=True, tap_source=self.tap_source)
 
         # 6. Check Level Touch Signal Generation (BEFORE update_levels deactivates tapped levels)
         self._check_signals(ts_c, bar_idx, o_c, c_c, h_c, l_c)
@@ -283,6 +296,7 @@ class StrategyEngine:
 
     def _check_signals(self, timestamp: pd.Timestamp, bar_idx: int, o: float, c: float, h: float, l: float):
         """Evaluate signal conditions on the current bar."""
+        # 1. Structure levels (TJL, QML, ISS, SBR, RBS)
         for lv in self.state.levels:
             if lv.deleted or not lv.active or bar_idx <= lv.bornBar:
                 continue
@@ -316,3 +330,57 @@ class StrategyEngine:
                     risk_pips=risk_pips
                 )
                 self.signals.append(sig)
+
+        # 2. FVG levels (ONLY taken when aligned with an active structure level)
+        if self.show_fvg:
+            for fv in self.state.fvgLevels:
+                if fv.deleted or not fv.active or bar_idx <= fv.left:
+                    continue
+
+                tapped = is_tapped(c, h, l, fv.top, fv.bot, self.tap_source)
+                if tapped:
+                    fv_dir = 1 if fv.bull else -1
+                    direction = "BUY" if fv.bull else "SELL"
+
+                    # Alignment requirement: FVG must overlap with an active structure level
+                    if self.fvg_require_alignment:
+                        aligned = False
+                        aligned_txt = ""
+                        for lv in self.state.levels:
+                            if lv.deleted or not lv.active:
+                                continue
+                            if lv.dir == fv_dir:
+                                # Overlap check: max(fv.bot, lv.bot) <= min(fv.top, lv.top)
+                                if max(fv.bot, lv.bot) <= min(fv.top, lv.top):
+                                    aligned = True
+                                    aligned_txt = lv.txt
+                                    break
+                        if not aligned:
+                            continue  # Skip unaligned FVG
+                        reason_msg = f"Tap on FVG aligned with structure level '{aligned_txt}'"
+                    else:
+                        reason_msg = "Tap on active FVG"
+
+                    entry_price = fv.top if direction == "BUY" else fv.bot
+                    sl_dist = (fv.top - fv.bot) if (fv.top - fv.bot) > 0 else (entry_price * 0.002)
+                    stop_loss = entry_price - sl_dist if direction == "BUY" else entry_price + sl_dist
+                    take_profit = entry_price + (sl_dist * self.default_rr) if direction == "BUY" else entry_price - (sl_dist * self.default_rr)
+                    risk_pips = abs(entry_price - stop_loss)
+
+                    sig = TradingSignal(
+                        timestamp=timestamp,
+                        bar_index=bar_idx,
+                        symbol=self.symbol,
+                        timeframe=self.timeframe,
+                        direction=direction,
+                        entry_price=entry_price,
+                        stop_loss=stop_loss,
+                        take_profit=take_profit,
+                        reason=reason_msg,
+                        level_kind=20,
+                        level_text=f"{direction} FVG (Aligned)",
+                        level_top=fv.top,
+                        level_bot=fv.bot,
+                        risk_pips=risk_pips
+                    )
+                    self.signals.append(sig)

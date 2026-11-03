@@ -47,3 +47,20 @@ def format_timestamp(dt: pd.Timestamp) -> str:
     if isinstance(dt, (int, float)):
         dt = pd.to_datetime(dt, unit="s", utc=True)
     return pd.to_datetime(dt).strftime("%Y-%m-%d %H:%M:%S")
+
+def timeframe_to_timedelta(tf_str: str) -> pd.Timedelta:
+    """Convert timeframe string to pandas Timedelta."""
+    norm = parse_timeframe(tf_str)
+    minutes_map = {
+        "1": 1, "3": 3, "5": 5, "15": 15, "30": 30, "45": 45,
+        "60": 60, "120": 120, "180": 180, "240": 240
+    }
+    if norm in minutes_map:
+        return pd.Timedelta(minutes=minutes_map[norm])
+    elif norm == "D":
+        return pd.Timedelta(days=1)
+    elif norm == "W":
+        return pd.Timedelta(weeks=1)
+    elif norm == "M":
+        return pd.Timedelta(days=30)
+    return pd.Timedelta(minutes=5)

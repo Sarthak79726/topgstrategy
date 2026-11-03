@@ -48,6 +48,19 @@ class OrderExecutionManager:
         if tick is not None:
             price = tick.ask if order_type.upper() == "BUY" else tick.bid
 
+        # Determine dynamic filling mode based on broker symbol info
+        # MT5 symbol filling_mode bitmask: bit 0 (0x01) = FOK, bit 1 (0x02) = IOC
+        filling_type = mt5.ORDER_FILLING_IOC
+        sym_info = mt5.symbol_info(symbol)
+        if sym_info is not None:
+            filling_flags = getattr(sym_info, "filling_mode", 0)
+            if filling_flags & 2:
+                filling_type = mt5.ORDER_FILLING_IOC
+            elif filling_flags & 1:
+                filling_type = mt5.ORDER_FILLING_FOK
+            else:
+                filling_type = getattr(mt5, "ORDER_FILLING_RETURN", 2)
+
         request = {
             "action": mt5.TRADE_ACTION_DEAL,
             "symbol": symbol,
@@ -57,19 +70,38 @@ class OrderExecutionManager:
             "magic": self.magic_number,
             "comment": comment,
             "type_time": mt5.ORDER_TIME_GTC,
-            "type_filling": mt5.ORDER_FILLING_IOC,
+            "type_filling": filling_type,
         }
         if sl is not None and sl > 0:
             request["sl"] = float(sl)
         if tp is not None and tp > 0:
             request["tp"] = float(tp)
 
-        logger.info(f"Sending MT5 Order: {symbol} {order_type} Vol={volume} Price={price} SL={sl} TP={tp}")
+        # 1. Pre-flight order parameter validation via mt5.order_check()
+        check_result = mt5.order_check(request)
+        if check_result is None or check_result.retcode != 0:
+            err_code = getattr(check_result, "retcode", -1) if check_result else mt5.last_error()[0]
+            err_comment = getattr(check_result, "comment", "Unknown order_check rejection") if check_result else mt5.last_error()[1]
+            logger.error(f"[RISK] Validation failed: MT5 order_check rejected order: retcode={err_code} ({err_comment})")
+            logger.error(f"[ORDER] Request rejected: Pre-flight order_check failed (retcode={err_code}: {err_comment})")
+            return None
+
+        logger.info(f"[ORDER] Pre-flight check passed. Submitting order: {symbol} {order_type} Vol={volume} Price={price} SL={sl} TP={tp} FillingMode={filling_type}")
         result = mt5.order_send(request)
+
+        # Fallback retry if broker rejected filling mode (10030: Unsupported filling mode)
+        if result is not None and result.retcode == 10030:
+            for alt_fill in [mt5.ORDER_FILLING_FOK, mt5.ORDER_FILLING_IOC, getattr(mt5, "ORDER_FILLING_RETURN", 2)]:
+                if alt_fill != filling_type:
+                    logger.warning(f"[ORDER] Retrying with alternative filling mode: {alt_fill}...")
+                    request["type_filling"] = alt_fill
+                    result = mt5.order_send(request)
+                    if result is not None and result.retcode in (mt5.TRADE_RETCODE_DONE, 10008, 10009):
+                        break
 
         if result is None:
             err = mt5.last_error()
-            logger.error(f"MT5 order_send returned None. Error: {err}")
+            logger.error(f"[ORDER] Request rejected: mt5.order_send returned None. Error: {err}")
             return None
 
         trade_log = {
@@ -86,11 +118,16 @@ class OrderExecutionManager:
         }
         log_trade_to_csv(trade_log)
 
-        if result.retcode != mt5.TRADE_RETCODE_DONE:
-            logger.error(f"Order failed with retcode {result.retcode}: {result.comment}")
+        if result.retcode not in (mt5.TRADE_RETCODE_DONE, 10008, 10009):
+            logger.error(f"[ORDER] Request rejected: Broker retcode {result.retcode}: {result.comment}")
             return None
 
-        logger.info(f"Order executed successfully! Ticket: {result.order}, Deal: {result.deal}, Executed Price: {result.price}")
+        logger.info(f"[ORDER] Order accepted: Ticket #{result.order}, retcode={result.retcode} ({result.comment})")
+        if getattr(result, "deal", 0) > 0:
+            logger.info(f"[DEAL] Execution confirmed: Ticket={result.order}, Deal={result.deal}, Price={result.price}, Vol={result.volume}")
+        else:
+            logger.info(f"[DEAL] Execution confirmed: Order #{result.order} placed successfully (Pending deal fill)")
+
         return {
             "retcode": result.retcode,
             "ticket": result.order,

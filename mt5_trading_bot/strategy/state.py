@@ -33,6 +33,8 @@ class Level:
     anaWaitingConfirm: bool = False
     anaTargetPrice: Optional[float] = None
     anaLossPrice: Optional[float] = None
+    tapped: bool = False
+    tappedBar: Optional[int] = None
 
 @dataclass
 class FVGLevel:

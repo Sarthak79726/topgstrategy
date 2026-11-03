@@ -56,12 +56,25 @@ class MarketDataManager:
             return None
 
         mt5_tf = self.get_mt5_timeframe(timeframe)
+        mt5.symbol_select(target_sym, True)
         sym_info = mt5.symbol_info(target_sym)
+
+        if sym_info is None:
+            # Fallback fuzzy lookup across available broker symbols
+            all_syms = mt5.symbols_get()
+            if all_syms:
+                target_clean = target_sym.upper().replace(".", "").replace("-", "").replace("_", "")
+                for s in all_syms:
+                    s_clean = s.name.upper().replace(".", "").replace("-", "").replace("_", "")
+                    if target_clean in s_clean or s_clean in target_clean or ("GOLD" in target_clean and "XAU" in s_clean):
+                        target_sym = s.name
+                        mt5.symbol_select(target_sym, True)
+                        sym_info = mt5.symbol_info(target_sym)
+                        break
+
         if sym_info is None:
             logger.error(f"Symbol '{target_sym}' is not available in MetaTrader 5.")
             return None
-
-        mt5.symbol_select(target_sym, True)
         rates = mt5.copy_rates_from_pos(target_sym, mt5_tf, 0, num_bars)
 
         if rates is None or len(rates) == 0:

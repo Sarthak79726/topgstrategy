@@ -56,9 +56,38 @@ class MT5Connection:
     def is_connected(self) -> bool:
         return self.state == ConnectionState.CONNECTED
 
-    def initialize(self) -> bool:
+    def ensure_terminal_running(self) -> bool:
         """
-        Initialize IPC connection to the running MT5 terminal executable.
+        Verify if terminal64.exe process is running. If not, launch it from the resolved path.
+        """
+        if is_terminal_running():
+            return True
+
+        resolved_path, status_code, _ = resolve_mt5_executable(self.path)
+        if status_code in ("INVALID_PATH", "NOT_FOUND") or not resolved_path:
+            logger.error(f"[MT5] Cannot launch terminal: Executable not found ({self.path}).")
+            return False
+
+        logger.info(f"[MT5] Terminal process not running. Launching: {resolved_path}")
+        try:
+            import subprocess
+            subprocess.Popen([resolved_path], cwd=str(Path(resolved_path).parent))
+            # Wait for process to appear
+            for _ in range(15):
+                time.sleep(1.0)
+                if is_terminal_running():
+                    logger.info("[MT5] Terminal process started successfully.")
+                    time.sleep(3.0)  # Grace period for terminal IPC server initialization
+                    return True
+            logger.warning("[MT5] Terminal launched but process not detected after 15s.")
+        except Exception as e:
+            logger.error(f"[MT5] Failed to launch MT5 terminal process: {e}")
+            return False
+        return is_terminal_running()
+
+    def initialize(self, retries: int = 3, retry_delay: float = 3.0, auto_start: bool = True) -> bool:
+        """
+        Initialize IPC connection to the MT5 terminal executable with bounded retries.
         NOTE: NEVER calls mt5.login() to force an account change.
         """
         self.last_error_details = None
@@ -88,43 +117,59 @@ class MT5Connection:
             self.state = ConnectionState.FAILED
             return False
 
-        logger.info("[MT5] Initializing MT5 terminal...")
-        logger.info(f"[MT5] Executable path: {resolved_path}")
-        logger.info(f"[MT5] Process state:   {'RUNNING' if is_terminal_running() else 'NOT RUNNING'}")
-        logger.info(f"[MT5] Timeout:         {self.timeout / 1000:.0f}s")
+        # If terminal is not running, attempt auto-launch if permitted
+        if not is_terminal_running() and auto_start:
+            self.ensure_terminal_running()
 
         init_kwargs = {"timeout": self.timeout}
         if resolved_path:
             init_kwargs["path"] = resolved_path
 
-        # Perform IPC initialization without mt5.login
-        initialized = mt5.initialize(**init_kwargs)
+        for attempt in range(1, retries + 1):
+            logger.info(f"[MT5] Initializing MT5 terminal (Attempt {attempt}/{retries})...")
+            logger.info(f"[MT5] Executable path: {resolved_path}")
+            logger.info(f"[MT5] Process state:   {'RUNNING' if is_terminal_running() else 'NOT RUNNING'}")
+            logger.info(f"[MT5] Timeout:         {self.timeout / 1000:.0f}s")
 
-        if not initialized:
+            # Perform IPC initialization without mt5.login
+            initialized = mt5.initialize(**init_kwargs)
+
+            if initialized:
+                # Check terminal connection to broker
+                term_info = mt5.terminal_info()
+                if term_info is not None:
+                    if not getattr(term_info, "connected", True):
+                        logger.warning("[MT5] Warning: Terminal IPC connected, but terminal is still connecting to broker server...")
+                    if not getattr(term_info, "trade_allowed", True):
+                        logger.warning("[MT5] Notice: Automated trading (Algo Trading) is currently disabled in MT5 terminal settings.")
+
+                logger.info("[MT5] IPC connection established successfully.")
+                self.state = ConnectionState.CONNECTED
+                return True
+
             err_code, err_msg = mt5.last_error()
             if err_code == -10005 or "timeout" in str(err_msg).lower() or "ipc" in str(err_msg).lower():
                 category = "IPC_TIMEOUT"
-                msg = (
-                    f"IPC TIMEOUT: MT5 terminal did not respond within {self.timeout / 1000:.0f}s. "
-                    f"Ensure MT5 is running and responsive."
-                )
+                msg = f"IPC TIMEOUT: MT5 terminal did not respond within {self.timeout / 1000:.0f}s."
             else:
                 category = "TERMINAL_ERROR"
                 msg = f"TERMINAL ERROR: MT5 terminal process did not respond ({err_code}, {err_msg})."
 
-            logger.error(f"[MT5] {msg}")
+            logger.warning(f"[MT5] Attempt {attempt} failed: {msg}")
             self.last_error_details = {"code": err_code, "message": err_msg, "category": category, "detailed_msg": msg}
-            self.state = ConnectionState.DISCONNECTED
-            return False
 
-        logger.info("[MT5] IPC connection established successfully.")
-        self.state = ConnectionState.CONNECTED
-        return True
+            if attempt < retries:
+                time.sleep(retry_delay)
+
+        logger.error(f"[MT5] Initialization failed after {retries} attempts.")
+        self.state = ConnectionState.DISCONNECTED
+        return False
 
     def verify_account(
         self,
         expected_account: Optional[int] = None,
-        expected_server: Optional[str] = None
+        expected_server: Optional[str] = None,
+        execution_mode: Optional[str] = None
     ) -> bool:
         """
         Verify the currently connected account against expected account/server values.
@@ -145,7 +190,12 @@ class MT5Connection:
         target_account = expected_account if expected_account is not None else self.expected_account
         target_server = expected_server if expected_server is not None else self.expected_server
 
+        trade_mode_val = getattr(account_info, "trade_mode", 0)
+        mode_map = {0: "DEMO", 1: "CONTEST", 2: "REAL"}
+        trade_mode_name = mode_map.get(trade_mode_val, f"UNKNOWN({trade_mode_val})")
+
         logger.info(f"[MT5] Connected account: {account_info.login}")
+        logger.info(f"[MT5] Account type:      {trade_mode_name} ({'Real Money' if trade_mode_val == 2 else 'Demo'})")
         logger.info(f"[MT5] Connected server:  {account_info.server}")
         logger.info(f"[MT5] Connected company: {account_info.company}")
         logger.info(f"[MT5] Account balance:   ${account_info.balance:.2f}")
@@ -192,6 +242,42 @@ class MT5Connection:
                 }
                 return False
 
+        # Verify execution mode safety
+        if execution_mode:
+            exec_mode_upper = execution_mode.upper()
+            if exec_mode_upper == "LIVE" and trade_mode_val != 2:
+                logger.error("")
+                logger.error("==================================================================")
+                logger.error("🛑 LIVE TRADING SAFETY CHECK FAILED!")
+                logger.error("   EXECUTION_MODE is set to 'LIVE' (Real Money), but connected")
+                logger.error(f"   account {account_info.login} is a {trade_mode_name} account on {account_info.server}.")
+                logger.error("   Real money trading is strictly prohibited on Demo accounts.")
+                logger.error("==================================================================")
+                logger.error("")
+                self.state = ConnectionState.ACCOUNT_MISMATCH
+                self.last_error_details = {
+                    "code": -6,
+                    "message": f"Account type mismatch: Expected REAL account for LIVE mode, got {trade_mode_name}",
+                    "category": "ACCOUNT_MISMATCH"
+                }
+                return False
+            elif exec_mode_upper == "DEMO" and trade_mode_val == 2:
+                logger.error("")
+                logger.error("==================================================================")
+                logger.error("🛑 DEMO SAFETY CHECK FAILED!")
+                logger.error("   EXECUTION_MODE is set to 'DEMO', but connected account is a")
+                logger.error(f"   REAL-MONEY account ({account_info.login} on {account_info.server}).")
+                logger.error("   Aborting to prevent unintended real-money executions.")
+                logger.error("==================================================================")
+                logger.error("")
+                self.state = ConnectionState.ACCOUNT_MISMATCH
+                self.last_error_details = {
+                    "code": -7,
+                    "message": f"Account type mismatch: Configured DEMO mode on REAL account {account_info.login}",
+                    "category": "ACCOUNT_MISMATCH"
+                }
+                return False
+
         logger.info("[MT5] Account verification: PASS")
         self.state = ConnectionState.CONNECTED
         return True
@@ -199,12 +285,13 @@ class MT5Connection:
     def initialize_and_verify(
         self,
         expected_account: Optional[int] = None,
-        expected_server: Optional[str] = None
+        expected_server: Optional[str] = None,
+        execution_mode: Optional[str] = None
     ) -> bool:
         """Initialize IPC connection and perform strict account protection verification."""
         if not self.initialize():
             return False
-        return self.verify_account(expected_account, expected_server)
+        return self.verify_account(expected_account, expected_server, execution_mode)
 
     def reconnect(self, max_attempts: int = 4) -> bool:
         """
@@ -219,7 +306,7 @@ class MT5Connection:
         self.state = ConnectionState.RECONNECTING
         backoff_delays = [2, 5, 10, 20]
 
-        logger.warning(f"[MT5] IPC connection lost. Initiating controlled reconnection procedure (Max {max_attempts} attempts)...")
+        logger.warning(f"[MT5] Connection lost: Initiating controlled reconnection procedure (Max {max_attempts} attempts)...")
 
         for attempt in range(1, max_attempts + 1):
             delay = backoff_delays[min(attempt - 1, len(backoff_delays) - 1)]
@@ -235,7 +322,7 @@ class MT5Connection:
 
             if self.initialize():
                 if self.verify_account():
-                    logger.info(f"[MT5] ✅ Reconnection successful! Resuming trading loop.")
+                    logger.info(f"[MT5] Connection reconnected successfully. Resuming trading loop.")
                     self.state = ConnectionState.CONNECTED
                     return True
                 elif self.state == ConnectionState.ACCOUNT_MISMATCH:
@@ -243,12 +330,12 @@ class MT5Connection:
                     return False
 
         self.state = ConnectionState.FAILED
-        logger.error(f"[MT5] ❌ Reconnection failed after {max_attempts} attempts. Stopping trading loop safely.")
+        logger.error(f"[MT5] Connection lost: Reconnection failed after {max_attempts} attempts. Stopping trading loop safely.")
         return False
 
     def handle_ipc_error(self, err_code: int, err_msg: str) -> bool:
         """Handle IPC errors (-10004) by initiating controlled reconnection."""
-        logger.error(f"[MT5] IPC error detected ({err_code}, '{err_msg}'). Initiating recovery...")
+        logger.error(f"[MT5] Connection lost: IPC error detected ({err_code}, '{err_msg}'). Initiating recovery...")
         return self.reconnect()
 
     def shutdown(self):

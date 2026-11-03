@@ -24,13 +24,18 @@ class Config(BaseModel):
     # Market Data
     SYMBOL: str = Field(default_factory=lambda: os.getenv("SYMBOL", "XAUUSD"))
     TIMEFRAME: str = Field(default_factory=lambda: os.getenv("TIMEFRAME", "M5"))
-    MAX_BARS: int = Field(default_factory=lambda: int(os.getenv("MAX_BARS", "12000")))
+    MAX_BARS: int = Field(default_factory=lambda: int(os.getenv("MAX_BARS", "1000")))
 
-    # Safety Controls
+    # Safety Controls & Execution Mode
+    EXECUTION_MODE: str = Field(default_factory=lambda: os.getenv("EXECUTION_MODE", "DEMO").upper())
     ENABLE_TRADING: bool = Field(default_factory=lambda: os.getenv("ENABLE_TRADING", "false").lower() == "true")
     ENABLE_ALERTS: bool = Field(default_factory=lambda: os.getenv("ENABLE_ALERTS", "true").lower() == "true")
     PAPER_MODE: bool = Field(default_factory=lambda: os.getenv("PAPER_MODE", "true").lower() == "true")
     DRY_RUN: bool = Field(default_factory=lambda: os.getenv("DRY_RUN", "true").lower() == "true")
+    CONFIRM_LIVE: bool = Field(default=False)
+    CONFLICT_POLICY: str = Field(default_factory=lambda: os.getenv("CONFLICT_POLICY", "REJECT_CONTRADICTORY"))
+    MAX_TICK_AGE_SECONDS: float = Field(default_factory=lambda: float(os.getenv("MAX_TICK_AGE_SECONDS", "60.0")))
+    SIGNALS_STORE_PATH: str = Field(default_factory=lambda: os.getenv("SIGNALS_STORE_PATH", ""))
 
     # Risk Settings
     MAGIC_NUMBER: int = Field(default_factory=lambda: int(os.getenv("MAGIC_NUMBER", "26091901")))
@@ -46,6 +51,7 @@ class Config(BaseModel):
     DEFAULT_TP_PIPS: float = Field(default_factory=lambda: float(os.getenv("DEFAULT_TP_PIPS", "150.0")))
 
     # Strategy Parameters matching Pine Script defaults
+    USE_EMA_FILTER: bool = Field(default_factory=lambda: os.getenv("USE_EMA_FILTER", "false").lower() == "true")
     EMA_LEN: int = Field(default=132)
     EMA_SRC: str = Field(default="close")
     EMA_SMOOTH_TYPE: str = Field(default="None")
@@ -59,7 +65,8 @@ class Config(BaseModel):
     STOP_ISS_34_BY_WICK_TAP: bool = Field(default_factory=lambda: os.getenv("STOP_ISS_34_BY_WICK_TAP", "true").lower() == "true")
 
     # SMC Parameters
-    SHOW_FVG: bool = Field(default_factory=lambda: os.getenv("SHOW_FVG", "false").lower() == "true")
+    SHOW_FVG: bool = Field(default_factory=lambda: os.getenv("SHOW_FVG", "true").lower() == "true")
+    FVG_REQUIRE_ALIGNMENT: bool = Field(default_factory=lambda: os.getenv("FVG_REQUIRE_ALIGNMENT", "true").lower() == "true")
     FVG_DELETE_ON_TAP: bool = Field(default_factory=lambda: os.getenv("FVG_DELETE_ON_TAP", "true").lower() == "true")
     MAX_FVG: int = Field(default_factory=lambda: int(os.getenv("MAX_FVG", "30")))
     SHOW_OB: bool = Field(default_factory=lambda: os.getenv("SHOW_OB", "false").lower() == "true")

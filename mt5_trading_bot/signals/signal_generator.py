@@ -57,10 +57,13 @@ class SignalGenerator:
         # Check Active Level Taps if no event signal
         if direction == "NO_TRADE":
             for lv in state.levels:
-                if not lv.active or lv.deleted or bar_index <= lv.bornBar:
+                if lv.deleted or bar_index <= lv.bornBar:
+                    continue
+                # Level must be active OR have been tapped on this current bar
+                if not lv.active and getattr(lv, "tappedBar", None) != bar_index:
                     continue
 
-                tapped = is_tapped(r_close, r_high, r_low, lv.top, lv.bot, tap_source)
+                tapped = (getattr(lv, "tappedBar", None) == bar_index) or is_tapped(r_close, r_high, r_low, lv.top, lv.bot, tap_source)
                 if tapped:
                     # Alignment check
                     if lv.dir == 1 and state.trend >= 0:
@@ -81,18 +84,23 @@ class SignalGenerator:
         if direction == "NO_TRADE":
             return None
 
-        sig = Signal(
-            symbol=self.symbol,
-            timeframe=self.timeframe,
-            bar_index=bar_index,
-            direction=direction,
-            entry_price=r_close,
-            stop_loss=sl_price,
-            take_profit=tp_price,
-            strategy_component=component,
-            reason=reason,
-            confidence_metadata={"trend": state.trend, "phase": state.phase}
-        )
+        bar_time = str(curr["time"]) if "time" in curr and pd.notna(curr["time"]) else None
+        sig_kwargs = {
+            "symbol": self.symbol,
+            "timeframe": self.timeframe,
+            "bar_index": bar_index,
+            "direction": direction,
+            "entry_price": r_close,
+            "stop_loss": sl_price,
+            "take_profit": tp_price,
+            "strategy_component": component,
+            "reason": reason,
+            "confidence_metadata": {"trend": state.trend, "phase": state.phase}
+        }
+        if bar_time:
+            sig_kwargs["timestamp"] = bar_time
+
+        sig = Signal(**sig_kwargs)
 
         # Duplicate signal prevention
         if sig.signal_id in self.processed_signal_ids:

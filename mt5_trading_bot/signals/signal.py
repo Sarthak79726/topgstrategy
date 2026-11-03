@@ -19,4 +19,5 @@ class Signal:
     @property
     def signal_id(self) -> str:
         """Generate unique signal identifier to prevent duplicate executions."""
-        return f"{self.symbol}_{self.timeframe}_{self.bar_index}_{self.direction}_{self.strategy_component}"
+        time_key = str(self.timestamp) if self.timestamp else str(self.bar_index)
+        return f"{self.symbol}_{self.timeframe}_{time_key}_{self.direction}_{self.strategy_component}"

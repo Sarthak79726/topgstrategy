@@ -3,8 +3,12 @@ import numpy as np
 from .state import Level, StrategyState
 from .candles import candle_zone, is_tapped
 
-def level_dir(kind: int, is_high: bool) -> int:
+def level_dir(kind: int, is_high: bool, txt: str = "") -> int:
     """Return direction integer (+1 for Bullish, -1 for Bearish, 0 neutral)."""
+    if "BUY" in txt:
+        return 1
+    elif "SELL" in txt:
+        return -1
     if kind in (1, 2):
         return 1 if is_high else -1
     elif kind in (4, 6):
@@ -48,7 +52,7 @@ def add_level(levels: List[Level], left_: int, o: float, c: float, h: float, l: 
               zone_body_pct: float = 1.0):
     """Add a new Level object to the levels list."""
     top_, bot_ = candle_zone(o, c, h, l, is_high, zone_body_pct)
-    direction = level_dir(kind, is_high)
+    direction = level_dir(kind, is_high, txt)
     disp_txt = level_display_text(kind, direction, txt)
     lv = Level(
         left=left_, right=right_, top=top_, bot=bot_, col=col, txt=disp_txt,
@@ -58,11 +62,11 @@ def add_level(levels: List[Level], left_: int, o: float, c: float, h: float, l: 
     levels.append(lv)
 
 def add_level_from_bar_ready(levels: List[Level], left_bar: int, src_o: float, src_c: float, src_h: float, src_l: float,
-                             is_high: bool, col: str, txt: str, kind: int, born_bar: int, right_bar: int, ready_bar: int,
+                             is_high: bool, col: str, txt: str, kind: int, born_bar: int, ready_bar: int,
                              zone_body_pct: float = 1.0):
     """Add a Level object with stopReady set to True (used for ISS levels)."""
     top_, bot_ = candle_zone(src_o, src_c, src_h, src_l, is_high, zone_body_pct)
-    direction = level_dir(kind, is_high)
+    direction = level_dir(kind, is_high, txt)
     disp_txt = level_display_text(kind, direction, txt)
     lv = Level(
         left=left_bar, right=right_bar, top=top_, bot=bot_, col=col, txt=disp_txt,
@@ -158,12 +162,16 @@ def update_levels(levels: List[Level], r_open: float, r_close: float, r_high: fl
                 if lv.stopReady and bar_num > lv.stopReadyBar:
                     iss_tapped = (r_high >= lv.bot and r_low <= lv.top)
                     if iss_tapped:
+                        lv.tapped = True
+                        lv.tappedBar = bar_num
                         lv.active = False
                         lv.right = bar_num
         else:
             if stop_on_tap and bar_num > lv.bornBar:
                 std_tapped = is_tapped(r_close, r_high, r_low, lv.top, lv.bot, tap_source)
                 if std_tapped:
+                    lv.tapped = True
+                    lv.tappedBar = bar_num
                     lv.active = False
                     lv.right = bar_num
 
