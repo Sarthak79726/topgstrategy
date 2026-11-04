@@ -19,6 +19,7 @@ from .utils.logger import logger, LOGS_DIR
 
 LOCK_FILE_PATH = LOGS_DIR / "bot.lock"
 STOP_SIGNAL_PATH = LOGS_DIR / "stop.signal"
+PAUSE_SIGNAL_PATH = LOGS_DIR / "pause.signal"
 STATUS_FILE_PATH = LOGS_DIR / "bot_status.json"
 MUTEX_NAME = "Local\\TopGStrategy_MT5_Bot_Mutex"
 
@@ -264,6 +265,12 @@ class BotSupervisor:
                 except Exception:
                     pass
 
+            if PAUSE_SIGNAL_PATH.exists():
+                try:
+                    PAUSE_SIGNAL_PATH.unlink()
+                except Exception:
+                    pass
+
             # 3. Ensure MT5 is running
             if not self.ensure_mt5_terminal():
                 mode = self.config.EXECUTION_MODE.upper()
@@ -374,6 +381,12 @@ class BotSupervisor:
             if STOP_SIGNAL_PATH.exists():
                 try:
                     STOP_SIGNAL_PATH.unlink()
+                except Exception:
+                    pass
+
+            if PAUSE_SIGNAL_PATH.exists():
+                try:
+                    PAUSE_SIGNAL_PATH.unlink()
                 except Exception:
                     pass
 

@@ -236,7 +236,7 @@ def cmd_status():
 
 def main():
     parser = argparse.ArgumentParser(description="Python MT5 Trading Bot - Pine Script Translation System")
-    parser.add_argument("command", choices=["test-connection", "backtest", "paper", "demo", "live", "validate", "test", "web", "watchdog", "status"],
+    parser.add_argument("command", choices=["test-connection", "backtest", "paper", "demo", "live", "validate", "test", "web", "api", "watchdog", "status"],
                         help="Action command to execute.")
     parser.add_argument("--mode", choices=["PAPER", "DEMO", "LIVE", "paper", "demo", "live"],
                         help="Override EXECUTION_MODE (PAPER, DEMO, or LIVE).")
@@ -264,7 +264,7 @@ def main():
         cmd_validate(config)
     elif args.command == "test":
         cmd_test()
-    elif args.command == "web":
+    elif args.command in ("web", "api"):
         cmd_web()
     elif args.command == "watchdog":
         cmd_watchdog(config, confirm_live=args.confirm_live, dry_run=args.dry_run if args.dry_run else None)

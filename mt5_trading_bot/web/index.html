@@ -38,8 +38,13 @@
       </nav>
 
       <div class="vps-status-card">
-        <div class="card-title">Live MT5 Terminal</div>
-        <p>Streaming real-time rates, account metrics, and order execution.</p>
+        <div class="card-title">System Health Matrix</div>
+        <div style="font-size: 11px; color: #94a3b8; display: flex; flex-direction: column; gap: 6px; margin: 10px 0;">
+          <div style="display:flex; justify-content:space-between;"><span>MT5 IPC:</span> <strong id="health-mt5" style="color:#10b981;">CONNECTED</strong></div>
+          <div style="display:flex; justify-content:space-between;"><span>Database:</span> <strong id="health-db" style="color:#10b981;">CONNECTED</strong></div>
+          <div style="display:flex; justify-content:space-between;"><span>WebSocket:</span> <strong id="health-ws" style="color:#10b981;">LIVE</strong></div>
+          <div style="display:flex; justify-content:space-between;"><span>Worker:</span> <strong id="health-worker" style="color:#00f2fe;">RUNNING</strong></div>
+        </div>
         <span class="badge github-badge" id="live-mt5-badge">MT5 CONNECTED</span>
       </div>
     </aside>
@@ -54,6 +59,19 @@
         </div>
 
         <div class="header-actions">
+          <!-- Remote Bot Lifecycle Controls -->
+          <div class="bot-controls-group" id="bot-controls">
+            <button id="btn-bot-start" class="btn-control btn-control-start" title="Start Trading Worker">▶ Start</button>
+            <button id="btn-bot-pause" class="btn-control btn-control-pause" title="Pause Trading (Track Open Positions, Block New Signals)">⏸ Pause</button>
+            <button id="btn-bot-resume" class="btn-control btn-control-resume" title="Resume Trading" style="display: none;">▶ Resume</button>
+            <button id="btn-bot-stop" class="btn-control btn-control-stop" title="Gracefully Stop Worker">⏹ Stop</button>
+          </div>
+
+          <span class="ws-badge" id="ws-badge">
+            <span class="dot-sm"></span> WS CONNECTED
+          </span>
+          <a href="/api/export/signals" class="btn-sm" title="Export signals to CSV" download>📥 Signals</a>
+          <a href="/api/export/trades" class="btn-sm" title="Export trades to CSV" download>📥 Trades</a>
           <div class="status-indicator online">
             <span class="dot"></span>
             <span class="status-text" id="status-account">MT5 IPC CONNECTING...</span>
@@ -100,6 +118,87 @@
           </div>
           <div class="stat-value" id="stat-trend">--</div>
           <div class="stat-sub" id="stat-activity">0 Signals Logged</div>
+        </div>
+      </div>
+
+      <!-- Real-Time Execution Lifecycle Pipeline -->
+      <div class="lifecycle-card">
+        <div class="card-header" style="margin-bottom: 0;">
+          <div class="card-title-group">
+            <h3>Real-Time Execution Lifecycle</h3>
+            <span class="live-pill" id="lifecycle-pill">STREAMING</span>
+          </div>
+          <span style="font-size: 11px; color: #94a3b8;" id="last-event-time">Awaiting events...</span>
+        </div>
+        <div class="lifecycle-steps" id="lifecycle-pipeline">
+          <div class="lifecycle-step active" id="step-signal">
+            <span class="step-num">STEP 1</span>
+            <span class="step-title">Signal Emitted</span>
+            <span class="step-meta" id="meta-signal">Pine Script Engine</span>
+          </div>
+          <div class="lifecycle-arrow">➔</div>
+          <div class="lifecycle-step" id="step-risk">
+            <span class="step-num">STEP 2</span>
+            <span class="step-title">Risk Validation</span>
+            <span class="step-meta" id="meta-risk">Drawdown & Sizing</span>
+          </div>
+          <div class="lifecycle-arrow">➔</div>
+          <div class="lifecycle-step" id="step-order">
+            <span class="step-num">STEP 3</span>
+            <span class="step-title">Order Submitted</span>
+            <span class="step-meta" id="meta-order">MT5 IPC Router</span>
+          </div>
+          <div class="lifecycle-arrow">➔</div>
+          <div class="lifecycle-step" id="step-fill">
+            <span class="step-num">STEP 4</span>
+            <span class="step-title">MT5 Response</span>
+            <span class="step-meta" id="meta-fill">Filled / Retcode</span>
+          </div>
+          <div class="lifecycle-arrow">➔</div>
+          <div class="lifecycle-step" id="step-closed">
+            <span class="step-num">STEP 5</span>
+            <span class="step-title">Position Closed</span>
+            <span class="step-meta" id="meta-closed">Realized P&L</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Strategy Performance Analytics Grid -->
+      <div class="stats-grid analytics-grid">
+        <div class="stat-card">
+          <div class="stat-header">
+            <span class="stat-label">Win Rate</span>
+            <span class="stat-icon">🎯</span>
+          </div>
+          <div class="stat-value" id="stat-win-rate">--%</div>
+          <div class="stat-sub positive" id="stat-wins-losses">-- W / -- L</div>
+        </div>
+
+        <div class="stat-card">
+          <div class="stat-header">
+            <span class="stat-label">Profit Factor</span>
+            <span class="stat-icon">⚖️</span>
+          </div>
+          <div class="stat-value" id="stat-profit-factor">--</div>
+          <div class="stat-sub positive" id="stat-net-pnl">Net: $0.00</div>
+        </div>
+
+        <div class="stat-card">
+          <div class="stat-header">
+            <span class="stat-label">Math Expectancy</span>
+            <span class="stat-icon">🎲</span>
+          </div>
+          <div class="stat-value" id="stat-expectancy">$0.00</div>
+          <div class="stat-sub" id="stat-rr-ratio">R:R --</div>
+        </div>
+
+        <div class="stat-card">
+          <div class="stat-header">
+            <span class="stat-label">Max Drawdown</span>
+            <span class="stat-icon">📉</span>
+          </div>
+          <div class="stat-value" id="stat-max-dd">$0.00</div>
+          <div class="stat-sub negative" id="stat-dd-pct">0.0% DD</div>
         </div>
       </div>
 
@@ -182,6 +281,57 @@
         </div>
       </div>
     </main>
+  </div>
+
+  <!-- Start Bot & Mode Selection Modal -->
+  <div class="modal-overlay" id="start-bot-modal">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>Launch Trading Worker</h3>
+        <button class="modal-close-btn" id="modal-close-btn">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label style="font-size: 12px; color: #94a3b8; font-weight: 600;">SELECT EXECUTION MODE:</label>
+        
+        <div class="mode-option-card selected" id="opt-demo">
+          <input type="radio" name="exec_mode" value="DEMO" id="radio-demo" checked>
+          <div style="margin-left: 8px;">
+            <strong style="color: #00f2fe; font-size: 13px;">DEMO Trading</strong>
+            <div style="font-size: 11px; color: #94a3b8;">Place live test orders on MetaTrader 5 Demo Account. Safe for testing.</div>
+          </div>
+        </div>
+
+        <div class="mode-option-card" id="opt-paper">
+          <input type="radio" name="exec_mode" value="PAPER" id="radio-paper">
+          <div style="margin-left: 8px;">
+            <strong style="color: #f59e0b; font-size: 13px;">PAPER Trading (Dry-Run)</strong>
+            <div style="font-size: 11px; color: #94a3b8;">Simulate fills locally without sending orders to MT5. Zero financial risk.</div>
+          </div>
+        </div>
+
+        <div class="mode-option-card" id="opt-live">
+          <input type="radio" name="exec_mode" value="LIVE" id="radio-live">
+          <div style="margin-left: 8px;">
+            <strong style="color: #ef4444; font-size: 13px;">LIVE REAL-MONEY TRADING</strong>
+            <div style="font-size: 11px; color: #94a3b8;">Execute real-money orders with broker. Strict risk management active.</div>
+          </div>
+        </div>
+
+        <!-- Live Confirmation Checkbox -->
+        <div class="live-warning-banner" id="live-warning-banner">
+          <div style="font-weight: 700; margin-bottom: 6px; color: #ef4444;">⚠️ CAUTION: LIVE REAL-MONEY EXECUTION</div>
+          <div>You are about to launch live order routing on your broker account. Ensure your MT5 account credentials and risk percentage parameters are verified.</div>
+          <label style="display: flex; align-items: center; gap: 8px; margin-top: 10px; cursor: pointer; color: #f8fafc; font-weight: 600;">
+            <input type="checkbox" id="confirm-live-check">
+            <span>I confirm live real-money execution.</span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-sm" id="modal-cancel-btn" style="padding: 8px 16px;">Cancel</button>
+        <button class="btn-control btn-control-start" id="modal-start-confirm-btn" style="padding: 8px 20px;">Launch Bot</button>
+      </div>
+    </div>
   </div>
 
   <script src="app.js"></script>

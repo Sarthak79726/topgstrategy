@@ -20,10 +20,14 @@ from ..utils.logger import logger, log_signal_to_csv, log_trade_to_csv, LOGS_DIR
 from ..utils.time_utils import timeframe_to_timedelta
 from ..risk.risk_manager import RiskManager
 from ..risk.position_sizing import calculate_position_size
+from ..database.session import SessionLocal
+from ..database.repository import SignalRepository, TradeRepository, ExecutionEventRepository
 
 PROCESSED_SIGNALS_PATH = LOGS_DIR / "processed_signals.json"
 STATUS_FILE_PATH = LOGS_DIR / "bot_status.json"
 STOP_SIGNAL_PATH = LOGS_DIR / "stop.signal"
+PAUSE_SIGNAL_PATH = LOGS_DIR / "pause.signal"
+MARKET_STATE_PATH = LOGS_DIR / "market_state.json"
 
 class LiveTradingLoop:
     """
@@ -90,6 +94,12 @@ class LiveTradingLoop:
 
         acc_info = AccountManager.get_account_info() or {}
         open_pos_list = list(self.tracked_positions.values())
+        balance = float(acc_info.get("balance", 0.0))
+        equity = float(acc_info.get("equity", balance))
+        margin = float(acc_info.get("margin", 0.0))
+        free_margin = float(acc_info.get("free_margin", equity))
+        floating_pnl = sum(float(p.get("profit", 0.0)) for p in open_pos_list)
+
         status_data = {
             "pid": os.getpid(),
             "status": status,
@@ -100,8 +110,11 @@ class LiveTradingLoop:
             "account": acc_info.get("login", self.config.EXPECTED_MT5_ACCOUNT),
             "server": acc_info.get("server", self.config.EXPECTED_MT5_SERVER),
             "company": acc_info.get("company", ""),
-            "balance": acc_info.get("balance", 0.0),
-            "equity": acc_info.get("equity", 0.0),
+            "balance": balance,
+            "equity": equity,
+            "margin": margin,
+            "free_margin": free_margin,
+            "floating_pnl": floating_pnl,
             "symbol": self.config.SYMBOL,
             "timeframe": self.config.TIMEFRAME,
             "open_positions_count": len(open_pos_list),
@@ -119,6 +132,57 @@ class LiveTradingLoop:
             tmp_path.replace(STATUS_FILE_PATH)
         except Exception as e:
             logger.debug(f"Could not update status file: {e}")
+
+    def update_market_state(self, df: pd.DataFrame):
+        """Sync live market rates and calculated SMC levels for FastAPI telemetry."""
+        if df is None or df.empty:
+            return
+        try:
+            curr_close = float(df["close"].iloc[-1])
+            ema_val = float(df["ema100"].iloc[-1]) if "ema100" in df else curr_close
+            trend_str = "BULLISH" if getattr(self.engine.state, "trend", 0) == 1 else (
+                "BEARISH" if getattr(self.engine.state, "trend", 0) == -1 else "NEUTRAL"
+            )
+            ema_status = "ABOVE" if curr_close >= ema_val else "BELOW"
+
+            active_lvls = []
+            for lv in getattr(self.engine.state, "levels", []):
+                if getattr(lv, "active", False) and not getattr(lv, "deleted", False):
+                    active_lvls.append({
+                        "txt": getattr(lv, "txt", ""),
+                        "top": round(float(getattr(lv, "top", 0.0)), 2),
+                        "bot": round(float(getattr(lv, "bot", 0.0)), 2),
+                        "dir": int(getattr(lv, "dir", 0))
+                    })
+
+            rates_data = []
+            tail_df = df.tail(50)
+            for _, row in tail_df.iterrows():
+                rates_data.append({
+                    "time": str(row["time"]),
+                    "open": float(row["open"]),
+                    "high": float(row["high"]),
+                    "low": float(row["low"]),
+                    "close": float(row["close"])
+                })
+
+            market_payload = {
+                "trend": trend_str,
+                "current_price": round(curr_close, 2),
+                "ema132": round(ema_val, 2),
+                "ema_status": ema_status,
+                "active_levels": active_lvls[-10:],
+                "rates": rates_data,
+                "updated_at": datetime.now(timezone.utc).isoformat()
+            }
+
+            MARKET_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp_mkt = MARKET_STATE_PATH.with_suffix(".tmp")
+            with open(tmp_mkt, "w", encoding="utf-8") as f:
+                json.dump(market_payload, f, indent=2)
+            tmp_mkt.replace(MARKET_STATE_PATH)
+        except Exception as e:
+            logger.debug(f"Could not update market state file: {e}")
 
     def _load_persisted_signals(self) -> Set[str]:
         """Load previously processed signal IDs from persistent storage."""
@@ -245,7 +309,8 @@ class LiveTradingLoop:
                     break
 
                 self.tick()
-                self.update_status_file(status="RUNNING")
+                status_to_report = "PAUSED" if PAUSE_SIGNAL_PATH.exists() else "RUNNING"
+                self.update_status_file(status=status_to_report)
                 time.sleep(self.config.POLL_INTERVAL_SECONDS)
         except KeyboardInterrupt:
             logger.info("Trading loop stopped by user (KeyboardInterrupt).")
@@ -274,6 +339,7 @@ class LiveTradingLoop:
 
         df = df.copy().reset_index(drop=True)
         df["time"] = pd.to_datetime(df["time"], utc=True)
+        self.update_market_state(df)
 
         # Historical completed bars: df.iloc[:-1] (last candle df.iloc[-1] is the unclosed forming candle)
         completed_bars = df.iloc[:-1].copy().reset_index(drop=True)
@@ -308,6 +374,7 @@ class LiveTradingLoop:
             f"Active levels: {active_levels} | Recorded {warmup_signals_count} historical signals (all skipped for live execution)."
         )
         logger.info(f"[WARMUP] Last closed candle open: {last_closed_time} UTC (Bar Index: {self.last_bar_index}). Transitioning to LIVE processing on newly closed candles...")
+        self.update_market_state(completed_bars)
 
     def manage_open_positions(self):
         """
@@ -345,6 +412,21 @@ class LiveTradingLoop:
                 f"Realized P/L: ${profit:+.2f} | Close Price: {close_price} | Reason: {comment}"
             )
             self.risk_manager.record_trade_result(profit)
+            try:
+                with SessionLocal() as db:
+                    TradeRepository(db).record_close(
+                        mt5_ticket=ticket,
+                        exit_price=close_price,
+                        profit=profit
+                    )
+                    ExecutionEventRepository(db).log_event(
+                        signal_id=None,
+                        event_type="POSITION_CLOSED",
+                        message=f"Position #{ticket} closed with P/L ${profit:+.2f}"
+                    )
+            except Exception as e:
+                logger.debug(f"[DATABASE] Position closure record note: {e}")
+
             del self.tracked_positions[ticket]
 
         # Update tracked positions
@@ -395,6 +477,7 @@ class LiveTradingLoop:
 
         df = df.copy().reset_index(drop=True)
         df["time"] = pd.to_datetime(df["time"], utc=True)
+        self.update_market_state(df)
 
         # MT5: df.iloc[-1] is the CURRENT FORMING (UNCLOSED) bar
         #      df.iloc[:-1] are the COMPLETED (CLOSED) bars
@@ -416,6 +499,15 @@ class LiveTradingLoop:
             seconds_remaining = max(0, int((forming_close_utc - now_utc).total_seconds()))
 
         countdown_str = f"{seconds_remaining // 60}m {seconds_remaining % 60}s" if seconds_remaining >= 60 else f"{seconds_remaining}s"
+
+        # Check if remote operator requested pause
+        if PAUSE_SIGNAL_PATH.exists():
+            if now - self.last_poll_log_time >= 10.0:
+                self.last_poll_log_time = now
+                logger.info("[PAUSED] Bot is in PAUSED state. Position tracking active; signal execution suspended.")
+            if not completed_bars.empty:
+                self.last_closed_bar_time = completed_bars["time"].iloc[-1]
+            return
 
         # 4. Detect newly completed candles since self.last_closed_bar_time
         if self.last_closed_bar_time is None:
@@ -498,7 +590,7 @@ class LiveTradingLoop:
             self._handle_signal(sig)
 
     def _handle_signal(self, sig: Signal):
-        """Handle pre-trade risk checks and order execution."""
+        """Handle pre-trade risk checks and order execution with database audit logging."""
         # Log signal to CSV
         log_signal_to_csv({
             "timestamp": str(sig.timestamp),
@@ -512,6 +604,30 @@ class LiveTradingLoop:
             "strategy_component": sig.strategy_component,
             "reason": sig.reason
         })
+
+        # Persist signal to database
+        db_sig_id = None
+        try:
+            with SessionLocal() as db:
+                sig_record = SignalRepository(db).create_or_get(
+                    signal_uuid=sig.signal_id,
+                    symbol=sig.symbol,
+                    direction=sig.direction,
+                    strategy_component=sig.strategy_component,
+                    entry_price=sig.entry_price,
+                    stop_loss=sig.stop_loss,
+                    take_profit=sig.take_profit,
+                    risk_percentage=self.config.RISK_PERCENT,
+                    status="SIGNAL_GENERATED"
+                )
+                db_sig_id = sig_record.id
+                ExecutionEventRepository(db).log_event(
+                    signal_id=db_sig_id,
+                    event_type="SIGNAL_GENERATED",
+                    message=f"Signal {sig.direction} generated by {sig.strategy_component}"
+                )
+        except Exception as e:
+            logger.debug(f"[DATABASE] Signal record note: {e}")
 
         equity = AccountManager.get_equity()
         balance = AccountManager.get_balance()
@@ -543,12 +659,32 @@ class LiveTradingLoop:
         if not risk_passed:
             logger.warning(f"[RISK] Validation failed: {risk_msg}")
             logger.warning(f"[ORDER] Request rejected: Pre-trade risk check failed: {risk_msg}")
+            try:
+                with SessionLocal() as db:
+                    SignalRepository(db).update_status(sig.signal_id, "RISK_REJECTED")
+                    ExecutionEventRepository(db).log_event(
+                        signal_id=db_sig_id,
+                        event_type="RISK_REJECTED",
+                        message=f"Pre-trade risk failed: {risk_msg}"
+                    )
+            except Exception as e:
+                logger.debug(f"[DATABASE] Risk rejection logging note: {e}")
             return
 
         logger.info(
             f"[RISK] Validation passed: All pre-trade criteria met "
             f"(Spread: {meta.get('spread_pips', 0):.1f} pips, Free Margin: ${meta.get('free_margin', equity):.2f})"
         )
+        try:
+            with SessionLocal() as db:
+                SignalRepository(db).update_status(sig.signal_id, "RISK_APPROVED")
+                ExecutionEventRepository(db).log_event(
+                    signal_id=db_sig_id,
+                    event_type="RISK_APPROVED",
+                    message="Pre-trade risk checks passed"
+                )
+        except Exception:
+            pass
 
         is_paper = (
             self.config.EXECUTION_MODE.upper() == "PAPER"
@@ -580,9 +716,10 @@ class LiveTradingLoop:
             logger.info("==================================================================")
             logger.info("")
 
+            paper_ticket = 9999000 + sig.bar_index
             log_trade_to_csv({
                 "timestamp": str(sig.timestamp),
-                "ticket": 9999000 + sig.bar_index,
+                "ticket": paper_ticket,
                 "symbol": sig.symbol,
                 "order_type": sig.direction,
                 "volume": volume,
@@ -592,6 +729,26 @@ class LiveTradingLoop:
                 "retcode": 10009,
                 "result_comment": "SIMULATED_PAPER"
             })
+
+            try:
+                with SessionLocal() as db:
+                    TradeRepository(db).create_or_update(
+                        mt5_ticket=paper_ticket,
+                        symbol=sig.symbol,
+                        direction=sig.direction,
+                        volume=volume,
+                        entry_price=sig.entry_price,
+                        status="PAPER_EXECUTED",
+                        signal_id=db_sig_id
+                    )
+                    ExecutionEventRepository(db).log_event(
+                        signal_id=db_sig_id,
+                        event_type="PAPER_TRADE_EXECUTED",
+                        message=f"Simulated paper trade ticket #{paper_ticket}",
+                        mt5_retcode=10009
+                    )
+            except Exception as e:
+                logger.debug(f"[DATABASE] Paper trade record note: {e}")
             return
 
         # LIVE OR DEMO MT5 EXECUTION
@@ -600,6 +757,16 @@ class LiveTradingLoop:
             f"[ORDER] Submitting {order_mode_str} order: {sig.direction} {volume} Lots on {sig.symbol} "
             f"(Entry: {sig.entry_price:.5f}, SL: {sig.stop_loss:.5f}, TP: {sig.take_profit:.5f})"
         )
+        try:
+            with SessionLocal() as db:
+                ExecutionEventRepository(db).log_event(
+                    signal_id=db_sig_id,
+                    event_type="ORDER_SUBMITTED",
+                    message=f"Submitting {order_mode_str} order to MT5"
+                )
+        except Exception:
+            pass
+
         res = self.execution.send_order(
             symbol=sig.symbol,
             order_type=sig.direction,
@@ -611,8 +778,19 @@ class LiveTradingLoop:
         )
         if not res:
             logger.error("[ORDER] Request rejected: Order execution failed or rejected by MT5.")
+            try:
+                with SessionLocal() as db:
+                    SignalRepository(db).update_status(sig.signal_id, "REJECTED")
+                    ExecutionEventRepository(db).log_event(
+                        signal_id=db_sig_id,
+                        event_type="ORDER_REJECTED",
+                        message="MT5 order execution failed or rejected"
+                    )
+            except Exception:
+                pass
         else:
             ticket = res.get("ticket", 0)
+            retcode = res.get("retcode", 10009)
             if ticket and ticket != 99999999:
                 self.tracked_positions[ticket] = {
                     "ticket": ticket,
@@ -627,3 +805,23 @@ class LiveTradingLoop:
                     "time": int(time.time())
                 }
                 logger.info(f"[POSITION] Added position #{ticket} to active strategy tracking.")
+                try:
+                    with SessionLocal() as db:
+                        TradeRepository(db).create_or_update(
+                            mt5_ticket=ticket,
+                            symbol=sig.symbol,
+                            direction=sig.direction,
+                            volume=volume,
+                            entry_price=res.get("price", sig.entry_price),
+                            status="EXECUTED",
+                            signal_id=db_sig_id
+                        )
+                        SignalRepository(db).update_status(sig.signal_id, "EXECUTED")
+                        ExecutionEventRepository(db).log_event(
+                            signal_id=db_sig_id,
+                            event_type="ORDER_MT5_FILLED",
+                            message=f"Order executed on MT5 ticket #{ticket}",
+                            mt5_retcode=retcode
+                        )
+                except Exception as e:
+                    logger.debug(f"[DATABASE] Live trade record note: {e}")

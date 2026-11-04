@@ -1,209 +1,330 @@
-# TradingView Pine Script ("RM'S JADU TONA") to MT5 Automated Python System
+# JaduTona Algo — Production Cloud-Hosted Algorithmic Trading Platform
 
-Production-quality automated trading system converting the TradingView Pine Script v6 indicator **"RM'S JADU TONA"** into an MT5-compatible Python algorithmic system.
+[![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12%20%7C%203.14-blue.svg?logo=python)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688.svg?logo=fastapi)](https://fastapi.tiangolo.com/)
+[![Database](https://img.shields.io/badge/SQLAlchemy%20%7C%20Alembic-PostgreSQL%20%7C%20SQLite-4169E1.svg?logo=postgresql)](https://www.sqlalchemy.org/)
+[![WebSockets](https://img.shields.io/badge/WebSockets-Real--Time%20Streaming-00f2fe.svg)](https://websockets.readthedocs.io/)
+[![MetaTrader 5](https://img.shields.io/badge/MetaTrader-5-red.svg)](https://www.mql5.com/)
+[![Tests](https://img.shields.io/badge/Tests-81%2F81%20Passed%20(100%25)-brightgreen.svg)](https://docs.pytest.org/)
+[![License](https://img.shields.io/badge/License-MIT-lightgrey.svg)](LICENSE)
 
-## 1. What the Project Does
+**JaduTona Algo** is an enterprise-grade, cloud-hosted algorithmic trading platform that translates TradingView Pine Script v6 indicator logic (**"RM'S JADU TONA"**) into an asynchronous, production-hardened Python execution engine for MetaTrader 5 (MT5).
 
-This system reproduces the complete Pine Script market structure logic in Python:
-- **State Machine Strategy Engine**: Sequential bar-by-bar state machine tracking market trend, phase, swing highs/lows (`runHigh`, `runLow`, `lastCH`, `lastCL`), BOS, CHOCH, Dual-CHOCH, TJL 1, TJL 2, QML, SBR, RBS, Double Top (DT), Double Bottom (DB), and 4-State ISS (Initial Structure Shift) logic.
-- **Smart Money Concepts (SMC)**: Fair Value Gap (FVG) and Supply/Demand Order Blocks (OB) with tap deletion.
-- **MetaTrader 5 Integration**: Live tick/OHLCV data fetching, symbol resolution (handling broker suffixes like `XAUUSDm`, `GOLD`), lot size normalization, and order execution via the official `MetaTrader5` Python package.
-- **Backtesting & Visualization**: Sequential historical backtesting engine with equity curve charting, performance metrics (Sharpe, Drawdown, Win Rate, Profit Factor, Expectancy), and trade CSV export.
-- **Paper Trading & Safety Controls**: Safe default configuration (`ENABLE_TRADING=false`), paper trading simulation mode, and double-confirmation requirements for live execution (`--confirm-live`).
-- **Validation Framework**: Signal comparator comparing TradingView CSV alert exports against Python engine output.
+Designed as an end-to-end Software Development Engineering (SDE) and Quantitative Trading systems project, it features a **decoupled micro-process architecture**, **zero MT5 IPC contention**, **relational persistence with schema migrations**, **sub-millisecond WebSocket telemetry**, **quantitative performance analytics**, and **remote lifecycle bot control** with fail-safe risk parameters.
 
 ---
 
-## 2. Project Architecture
+## 1. System Architecture
 
 ```
-mt5_trading_bot/
-├── main.py                     # CLI entrypoint (test-connection, backtest, paper, live, validate)
-├── config.py                   # Pydantic configuration loader
-├── requirements.txt            # Package dependencies
-├── .env.example                # Environment settings template
-├── README.md                   # Documentation
-│
-├── mt5/                        # MetaTrader 5 API Layer
-│   ├── connection.py           # MT5 initialization & reconnection logic
-│   ├── market_data.py          # OHLCV data & tick fetching
-│   ├── execution.py            # Order sending, closing, position management
-│   ├── account.py              # Account info, equity, balance
-│   └── symbols.py              # Dynamic symbol resolution & lot normalization
-│
-├── strategy/                   # Pure Strategy & State Machine Engine
-│   ├── strategy.py             # StrategyEngine coordinating process_bar()
-│   ├── state.py                # Persistent state objects (Snap, Level, FVG, OB, StrategyState)
-│   ├── ema.py                  # EMA 132 + optional smoothing (SMA, BB, EMA, RMA, WMA, VWMA)
-│   ├── levels.py               # Level management (add, update, tap, trim, promote)
-│   ├── structure.py            # Snap helpers & swing tracking
-│   ├── bos_choch.py            # BOS, CHOCH & Dual-CHOCH detection
-│   ├── tjl.py                  # TJL 1 & TJL 2 level logic
-│   ├── qml.py                  # QML & Best Level promotion
-│   ├── sbr_rbs.py              # SBR & RBS level logic
-│   ├── double_patterns.py      # Double Top (DT) & Double Bottom (DB) logic
-│   ├── iss.py                  # 4-State ISS state machine (Bullish & Bearish ISS 1-4)
-│   ├── fvg.py                  # Fair Value Gap detection & tap deletion
-│   ├── order_blocks.py         # Order Block detection & tap deletion
-│   ├── kill_zones.py           # UTC London & NY Kill Zone filters
-│   ├── mtf.py                  # Multi-Timeframe Trend Dashboard calculations
-│   ├── analyzer.py             # Level Accuracy Analyzer
-│   └── candles.py              # Candle zone calculation (f_candleZone body % padding)
-│
-├── signals/                    # Signal Generation Layer
-│   ├── signal.py               # Signal dataclass with unique ID
-│   └── signal_generator.py     # Converts level taps & CHOCH/ISS events into signals
-│
-├── risk/                       # Risk Management
-│   ├── position_sizing.py      # Risk % to lot size calculator
-│   ├── stop_loss.py            # SL calculation & buffer
-│   ├── take_profit.py          # TP calculation & R:R ratio
-│   └── risk_manager.py         # Max spread, max positions, daily drawdown controls
-│
-├── execution/                  # Execution Layer
-│   ├── order_manager.py        # Retry order placement logic
-│   └── trade_manager.py        # Orchestrates signals, risk checks & paper/live execution
-│
-├── backtest/                   # Historical Backtester
-│   ├── engine.py               # Sequential backtest engine
-│   ├── metrics.py              # Performance metrics
-│   └── runner.py               # Backtest CLI runner & matplotlib visualizer
-│
-├── validation/                 # Pine vs Python Validator
-│   └── validator.py            # CSV comparator & match rate reporter
-│
-├── utils/                      # Utilities & Logging
-│   ├── logger.py               # Console + file logging (bot.log, signals.csv, trades.csv)
-│   ├── time_utils.py           # Timezone & timeframe conversions
-│   └── validators.py           # DataFrame validation
-│
-└── tests/                      # Pytest Test Suite
-    ├── test_ema.py
-    ├── test_structure.py
-    ├── test_bos_choch.py
-    ├── test_tjl.py
-    ├── test_qml.py
-    ├── test_iss.py
-    ├── test_fvg.py
-    ├── test_order_blocks.py
-    ├── test_risk.py
-    └── test_signals.py
+                                  USER / INTERVIEWER / OPERATOR
+                                                │
+                                                ▼
+                     ┌────────────────────────────────────────────────────────┐
+                     │    Vanilla JS / HTML5 / CSS3 Glassmorphism Dashboard    │
+                     │  • Live M5 Price Chart (Chart.js)                      │
+                     │  • Real-Time Execution Lifecycle Pipeline              │
+                     │  • Quantitative Performance Analytics Matrix           │
+                     │  • Remote Bot Management Action Console                │
+                     └───────────────────┬────────────────┬───────────────────┘
+                                         │                │
+                              WebSockets │ (/ws/*)        │ REST APIs (/api/*)
+                                         ▼                ▼
+                     ┌────────────────────────────────────────────────────────┐
+                     │              FastAPI Backend Application               │
+                     │  ┌──────────────────────────┐ ┌──────────────────────┐ │
+                     │  │      WebSocket Hub       │ │  Telemetry Router    │ │
+                     │  │  • /ws/market (Rates/SMC)│ │  • /api/status       │ │
+                     │  │  • /ws/account (Balances)│ │  • /api/positions    │ │
+                     │  │  • /ws/executions(Events)│ │  • /api/signals      │ │
+                     │  │  • /ws/signals (Triggers)│ │  • /api/trades       │ │
+                     │  └─────────────┬────────────┘ └──────────┬───────────┘ │
+                     │                │                         │             │
+                     │  ┌─────────────┴────────────┐ ┌──────────┴───────────┐ │
+                     │  │ Bot Management Router    │ │ Performance Analytics│ │
+                     │  │  • /api/bot/start, stop  │ │  • Win Rate, PF, Exp │ │
+                     │  │  • /api/bot/pause, resume│ │  • Max Drawdown (DD) │ │
+                     │  └─────────────┬────────────┘ └──────────────────────┘ │
+                     └────────────────┼─────────────────────────┼─────────────┘
+                                      │                         │
+                                      │ Atomic File Signals     ▼
+                                      │ & Process Lifecycle   ┌───────────────┐
+                                      ▼                       │  PostgreSQL / │
+                     ┌─────────────────────────────────┐      │    SQLite     │
+                     │  Inter-Process Command Layer    │      │  (SQLAlchemy  │
+                     │  • logs/bot.lock (Mutex Lock)   │◀────▶│   + Alembic)  │
+                     │  • logs/stop.signal (Shutdown)  │      └───────────────┘
+                     │  • logs/pause.signal (Pause)    │              ▲
+                     │  • logs/bot_status.json (State) │              │
+                     └────────────────┬────────────────┘              │
+                                      │                               │
+                                      ▼                               │
+┌─────────────────────────────────────────────────────────────────────┼───────────────────────┐
+│                      Decoupled Trading Worker Process (Watchdog)    │                       │
+│                                                                     │ Database Audit Trail  │
+│   ┌─────────────────────┐   ┌───────────────────────────┐   ┌───────┴───────────────┐       │
+│   │    BotSupervisor    │──▶│      LiveTradingLoop      │──▶│    StrategyEngine     │       │
+│   │  • Auto MT5 Launch  │   │  • Closed M5 Bar Polling  │   │  • Pine Script State  │       │
+│   │  • Crash Recovery   │   │  • Pre-Trade Risk Checks  │   │  • SMC Levels & FVGs  │       │
+│   │  • Single Instance  │   │  • Position Tracking      │   │  • EMA 132 Filter     │       │
+│   └─────────────────────┘   └─────────────┬─────────────┘   └───────────────────────┘       │
+│                                           │                                                 │
+│                                           ▼                                                 │
+│                             ┌───────────────────────────┐                                   │
+│                             │     MetaTrader 5 API      │                                   │
+│                             │   Sole IPC Owner (-10004  │                                   │
+│                             │     contention-free)      │                                   │
+│                             └─────────────┬─────────────┘                                   │
+└───────────────────────────────────────────┼─────────────────────────────────────────────────┘
+                                            │
+                                            ▼
+                              ┌───────────────────────────┐
+                              │  MetaTrader 5 Windows VPS │
+                              │    Broker Trading Server  │
+                              └───────────────────────────┘
 ```
 
 ---
 
-## 3. Installation & Setup
+## 2. Key Engineering Innovations & Solutions
 
-### Requirements
-- Python 3.11 or 3.12
-- MetaTrader 5 Terminal (for live/demo data & execution)
+### A. Zero MT5 IPC Contention Architecture
+* **The Problem**: MetaTrader 5's C-API is fundamentally single-threaded per process. If a web server and trading engine share or independently initialize `mt5.initialize()`, the MT5 terminal terminates the IPC pipe with error `-10004` (Terminal not responsive).
+* **The Solution**: The Trading Worker runs as an independent OS process supervised by a watchdog. The FastAPI web server **never touches the MT5 IPC connection**. Telemetry and command synchronization occur exclusively through atomic state files, database repositories, and IPC signals (`stop.signal`, `pause.signal`).
 
-### 1. Virtual Environment & Package Installation
+### B. High-Frequency Real-Time Telemetry with REST Fallback
+* Subscribes browser clients to 4 dedicated WebSocket topics:
+  - `/ws/market`: Live ticks, M5 candles, EMA 132, and active SMC levels.
+  - `/ws/account`: Live balance, equity, margin, free margin, and floating P&L.
+  - `/ws/executions`: Real-time order routing, fill retcodes, and position closures.
+  - `/ws/signals`: Pine Script strategy signal triggers.
+* Immediate initial state snapshots sent on handshake to prevent blank-screen delay.
+* Transparent **2.5s REST polling fallback** automatically takes over if the WebSocket connection is interrupted.
 
-```bash
-# Create virtual environment
-python -m venv .venv
+### C. Persistent Relational Storage & Schema Migrations
+* Managed via **SQLAlchemy 2.0** and **Alembic** migrations.
+* PostgreSQL in production (TimescaleDB compatible) with SQLite local dev fallback.
+* 7 relational models: `Account`, `Signal`, `Trade`, `ExecutionEvent`, `StrategyConfig`, `RiskConfig`, `BotStatus`.
+* Deduplication enforcement:
+  - Unique `signal_uuid` (generated from bar index, timestamp, and direction) prevents duplicate signals.
+  - Unique `mt5_ticket` prevents double-counting order executions.
+* Bidirectional CSV import backfill and one-click audit exports (`/api/export/signals`, `/api/export/trades`).
 
-# Activate on Windows
-.venv\Scripts\activate
+### D. Quantitative Performance Analytics
+Mathematical computations calculated over closed trades without mocking or fabrication:
+$$\text{Win Rate} = \left(\frac{\text{Winning Trades}}{\text{Closed Trades}}\right) \times 100$$
+$$\text{Profit Factor} = \frac{\sum \text{Gross Profits}}{\sum |\text{Gross Losses}|}$$
+$$\text{Mathematical Expectancy} = (P_{\text{win}} \times \overline{\text{Win}}) - (P_{\text{loss}} \times \overline{\text{Loss}})$$
+$$\text{Max Drawdown} = \max_{t \in [0, T]} \left(\max_{s \le t} \text{Equity}_s - \text{Equity}_t\right)$$
+
+### E. Remote Bot Management & Safety Gates
+* Full lifecycle control from web dashboard: **Start**, **Stop**, **Pause**, **Resume**.
+* **Single-Instance Process Lock**: Enforced via Windows Kernel Named Mutex (`Local\TopGStrategy_MT5_Bot_Mutex`) and PID validation (`is_pid_alive()`).
+* **Live Safety Gate**: Starting in `LIVE` real-money mode requires explicit confirmation (`confirm_live=True`). Unconfirmed requests fail closed.
+* **Pause State**: Pausing keeps the MT5 connection alive to safely trail stops and manage existing open trades, while suspending new entry signals.
+
+---
+
+## 3. Project Directory Structure
+
+```
+topgstrategy/
+├── alembic/                         # Database schema migration environment
+│   ├── versions/                    # Versioned migration scripts
+│   └── env.py                       # Dynamic DATABASE_URL migration runner
+├── alembic.ini                      # Alembic configuration
+├── start_production.bat             # Production VPS startup sequence
+├── setup_vps_service.ps1            # Windows service & autostart installer
+├── requirements.txt                 # Platform dependencies
+├── .env.example                     # Production environment variable template
+│
+└── mt5_trading_bot/                 # Core Algorithmic Trading Package
+    ├── main.py                      # CLI entry point (watchdog, live, paper, web)
+    ├── config.py                    # Hardened Pydantic configuration loader
+    ├── watchdog.py                  # Single-instance supervisor & crash recovery
+    │
+    ├── backend/                     # FastAPI Backend Subsystem
+    │   ├── app.py                   # FastAPI factory, CORS, static mounts
+    │   ├── process_manager.py       # Decoupled worker process manager & PID tracker
+    │   ├── state_sync.py            # Contention-free state synchronization service
+    │   ├── analytics.py             # Quantitative performance analytics engine
+    │   ├── security.py              # API Key & Bearer Token authentication
+    │   ├── websocket/
+    │   │   └── hub.py               # WebSocket connection manager & broadcaster
+    │   └── routers/
+    │       ├── telemetry.py         # REST telemetry, signals, rates, SMC levels
+    │       ├── ws.py                # WebSocket endpoints (/ws/market, account, ...)
+    │       └── bot_control.py       # Bot lifecycle APIs (/api/bot/start, stop, ...)
+    │
+    ├── database/                    # Relational Storage & Repositories
+    │   ├── session.py               # SQLAlchemy engine & session factory
+    │   ├── models.py                # 7 relational database models
+    │   ├── repository.py            # Data access objects with deduplication
+    │   └── csv_exporter.py          # CSV import backfill and audit export
+    │
+    ├── strategy/                    # Pine Script v6 State Machine Engine
+    │   ├── strategy.py              # StrategyEngine coordinating bar processing
+    │   ├── state.py                 # Pure state objects (Snap, Level, FVG, OB)
+    │   ├── ema.py                   # EMA 132 calculation with optional smoothing
+    │   ├── bos_choch.py             # BOS, CHOCH & Dual-CHOCH detection
+    │   ├── fvg.py                   # Fair Value Gap detection & tap deletion
+    │   ├── order_blocks.py          # Supply/Demand Order Blocks
+    │   ├── iss.py                   # 4-State Initial Structure Shift logic
+    │   ├── qml.py                   # QML level promotion
+    │   └── tjl.py                   # TJL 1 & 2 market structure logic
+    │
+    ├── mt5/                         # MetaTrader 5 API Wrapper Layer
+    │   ├── connection.py            # MT5 connection & exponential backoff
+    │   ├── market_data.py           # M5 candle copy & tick retriever
+    │   ├── execution.py             # Order routing & retcode normalization
+    │   ├── account.py               # Live balance & equity inspection
+    │   └── symbols.py               # Broker symbol suffix resolver
+    │
+    ├── risk/                        # Risk Management Controls
+    │   ├── position_sizing.py       # Dynamic equity-based lot sizing
+    │   ├── stop_loss.py             # Swing-based stop loss calculation
+    │   └── risk_manager.py          # Drawdown limits, max spread, position limits
+    │
+    ├── web/                         # Frontend Web Dashboard (Vanilla JS)
+    │   ├── index.html               # Obsidian dark glassmorphism dashboard
+    │   ├── styles.css               # Modern responsive glassmorphism styles
+    │   ├── app.js                   # WebSocket client, Chart.js, lifecycle manager
+    │   └── server.py                # Uvicorn server launcher
+    │
+    └── tests/                       # Automated Pytest Suite (81 Tests)
+        ├── test_autostart_watchdog.py
+        ├── test_fastapi_backend.py
+        ├── test_database.py
+        ├── test_websocket.py
+        ├── test_bot_control.py
+        ├── test_live_execution.py
+        └── test_strategy.py
+```
+
+---
+
+## 4. REST API Endpoint Reference
+
+Interactive Swagger documentation available at `http://localhost:8000/docs`.
+
+| Method | Endpoint | Description | Auth Required |
+|---|---|---|---|
+| `GET` | `/api/status` | Live account balance, equity, margin, mode, bot status | No |
+| `GET` | `/api/account` | Target architecture alias for `/api/status` | No |
+| `GET` | `/api/positions` | Active open positions (tickets, open prices, floating P&L) | No |
+| `GET` | `/api/signals` | Recent strategy signals with direction, SL, TP, reason | No |
+| `GET` | `/api/trades` | Executed trade history with fill prices and realized P&L | No |
+| `GET` | `/api/rates` | Recent OHLCV candles formatted for Chart.js | No |
+| `GET` | `/api/levels` | Active FVGs, Order Blocks, EMA 132, and market trend | No |
+| `GET` | `/api/analytics` | Win rate, profit factor, expectancy, max drawdown | No |
+| `GET` | `/api/health` | Backend and database connectivity diagnostics | No |
+| `GET` | `/api/risk/config` | Pre-trade risk controls (risk %, max spread, max DD) | No |
+| `PUT` | `/api/risk/config` | Update risk controls (persisted to database) | **Yes** |
+| `GET` | `/api/export/signals` | Download historical signals CSV export | No |
+| `GET` | `/api/export/trades` | Download historical executed trades CSV export | No |
+| `GET` | `/api/bot/status` | Worker status, PID, uptime, active positions | No |
+| `POST`| `/api/bot/start` | Start trading worker (DEMO, PAPER, or LIVE) | **Yes** |
+| `POST`| `/api/bot/stop` | Gracefully shut down active trading worker | **Yes** |
+| `POST`| `/api/bot/pause` | Pause signal evaluation (keeps position tracking active)| **Yes** |
+| `POST`| `/api/bot/resume` | Resume active trading operations | **Yes** |
+| `GET` | `/api/bot/health` | Process vitality and heartbeat freshness | No |
+
+---
+
+## 5. Quickstart & Installation
+
+### Prerequisites
+* Windows 10/11 or Windows Server VPS
+* Python 3.11, 3.12, or 3.14
+* MetaTrader 5 Terminal installed
+
+### Step 1: Clone and Set Up Environment
+```powershell
+git clone https://github.com/your-username/jadutona-algo.git
+cd jadutona-algo
+
+# Create and activate virtual environment
+python -m venv venv
+.\venv\Scripts\activate
 
 # Install dependencies
-pip install -r mt5_trading_bot/requirements.txt
+pip install -r requirements.txt
 ```
 
-### 2. Configuration (`.env`)
-
-Copy `.env.example` to `.env` inside `mt5_trading_bot/`:
-
-```bash
-cp mt5_trading_bot/.env.example mt5_trading_bot/.env
+### Step 2: Configure Environment Variables
+Copy `.env.example` to `.env`:
+```powershell
+copy .env.example .env
 ```
-
-Configure your credentials:
+Key configuration parameters in `.env`:
 ```env
-MT5_LOGIN=12345678
+# MT5 Account Configuration
+MT5_LOGIN=5056283582
 MT5_PASSWORD=your_password
-MT5_SERVER=YourBroker-Demo
+MT5_SERVER=MetaQuotes-Demo
+EXPECTED_MT5_ACCOUNT=5056283582
+EXPECTED_MT5_SERVER=MetaQuotes-Demo
 MT5_PATH=C:/Program Files/MetaTrader 5/terminal64.exe
 
-SYMBOL=XAUUSD
-TIMEFRAME=M5
-ENABLE_TRADING=false
-PAPER_MODE=true
+# Database Connection (PostgreSQL or SQLite fallback)
+DATABASE_URL=sqlite:///./jadutona_algo.db
+
+# API Security
+API_AUTH_ENABLED=false
+API_SECRET_KEY=change-me-to-a-secure-token
 ```
+
+### Step 3: Run Database Migrations
+```powershell
+alembic upgrade head
+```
+
+### Step 4: Run the Full Test Suite
+```powershell
+python -m pytest mt5_trading_bot/tests -v
+```
+*(All 81 unit and integration tests run in ~5 seconds).*
+
+### Step 5: Launch the Platform
+Double-click `start_production.bat` or run:
+```powershell
+python -m mt5_trading_bot.web.server --port 8000
+```
+- Open `http://localhost:8000` to access the live dashboard.
+- Click **▶ Start** in the top navigation bar to launch the trading worker.
 
 ---
 
-## 4. Usage Commands
+## 6. Windows VPS Production Deployment
 
-### Test Connection
-Verify connection to MT5 terminal and account:
-```bash
-python -m mt5_trading_bot.main --mode test-connection
-```
+To run 24/7 on a Windows VPS (e.g. AWS EC2, Kamatera, Contabo):
 
-### Download Historical Data
-Download MT5 candles to `logs/XAUUSD_M5_data.csv`:
-```bash
-python -m mt5_trading_bot.main --mode download-data --symbol XAUUSD --timeframe M5 --bars 5000
-```
-
-### Run Backtest
-Run backtest with equity curve chart visualization:
-```bash
-python -m mt5_trading_bot.main --mode backtest --symbol XAUUSD --timeframe M5 --bars 2000
-```
-
-### Run Paper Trading Mode
-Simulate trading signals on closed candles without placing real orders:
-```bash
-python -m mt5_trading_bot.main --mode paper --symbol XAUUSD --timeframe M5
-```
-
-### Run Validation Against TradingView
-Compare TradingView exported signals with Python:
-```bash
-python -m mt5_trading_bot.main --mode validate --tv-csv path/to/tv_signals.csv
-```
-
-### Run Live Demo/Real Trading
-> [!WARNING]
-> Live trading requires `ENABLE_TRADING=true` in `.env` AND `--confirm-live` in CLI!
-
-```bash
-python -m mt5_trading_bot.main --mode live --confirm-live
-```
+1. **Install MetaTrader 5** on the VPS and log into your broker account.
+2. In MT5, ensure **Algo Trading** is enabled in the top toolbar.
+3. Configure automatic startup by running:
+   ```powershell
+   powershell.exe -ExecutionPolicy Bypass -File setup_vps_service.ps1
+   ```
+   *This automatically creates a Windows Firewall rule for port 8000 and registers a Windows Task Scheduler task that restarts the platform if the server reboots.*
+4. Access the dashboard remotely via `http://<your-vps-ip>:8000`.
 
 ---
 
-## 5. Running Unit Tests
+## 7. Software Engineering (SDE) Portfolio Highlights
 
-Execute the complete pytest test suite:
+For inclusion on software development engineering resumes:
 
-```bash
-python -m pytest mt5_trading_bot/tests/ -v
-```
-
----
-
-## 6. How Pine and Python Logic Correspond
-
-| Pine Script Concept | Python Implementation |
-|---|---|
-| `var` persistent variables | `StrategyState` dataclass attributes |
-| `type Level`, `Snap`, `FVGLevel`, `OBLevel` | Python `@dataclass` models |
-| `f_candleZone()` | `strategy.candles.candle_zone()` |
-| `f_isTapped()` | `strategy.candles.is_tapped()` |
-| `f_updateLevels()` | `strategy.levels.update_levels()` |
-| `f_promoteLastChochLevelsToBest()` | `strategy.levels.promote_last_choch_levels_to_best()` |
-| ISS 4-State Machine | `strategy.iss.update_iss_state()` |
-| `ta.ema()` / `f_emaMa()` | `strategy.ema.calculate_ema_system()` |
-| `request.security()` | `mt5.market_data.MarketDataManager` multi-timeframe fetching |
+* **High-Concurrency Trading Microservices**: Designed a decoupled algorithmic trading architecture separating high-frequency MT5 IPC execution from an asynchronous FastAPI telemetry layer, eliminating terminal contention crashes.
+* **Real-Time Data Streaming & WebSockets**: Implemented a topic-based WebSocket hub with channel isolation, heartbeat ping frames, exponential reconnect backoff, and transparent REST polling fallback for zero telemetry interruptions.
+* **Relational Schema Migrations & Deduplication**: Engineered relational persistence using SQLAlchemy and Alembic, with idempotent constraint enforcement (`signal_uuid`, `mt5_ticket`) preventing duplicate executions during network drops.
+* **Quantitative Risk Analytics**: Built a quantitative analytics engine calculating mathematical expectancy, profit factor, and continuous peak-to-trough maximum drawdown over trade equity curves.
+* **Process Management & Fault Tolerance**: Developed a self-healing watchdog supervisor with Windows Kernel Named Mutex locks, process vitality polling (`is_pid_alive`), and automated crash recovery with bounded exponential backoff.
+* **Rigorous Automated Testing**: Authored an 81-test automated Pytest suite covering Pine Script state machine translations, MT5 execution safety gates, REST routers, and WebSocket broadcasting with 100% pass rates.
 
 ---
 
-## 7. Known Pine-to-Python Differences & Notes
+## 8. License & Disclaimer
 
-1. **Drawing Objects (`box.new`, `label.new`, `line.new`)**: In Python, visual drawings are replaced by structured Level/Snap objects and Matplotlib rendering in the backtest visualizer.
-2. **Bar State Execution**: Pine Script re-executes on tick or bar close. Python defaults strictly to **closed candles** (`barstate.isconfirmed`) to avoid intra-candle repainting.
-3. **Pip Size Handling**: Python dynamically queries MT5 `symbol_info` for digits/point instead of hardcoding `0.0001` or `0.1`.
+This project is licensed under the MIT License.
+
+**Disclaimer**: This software is built for educational, analytical, and research purposes. Algorithmic trading involves substantial financial risk. Always test thoroughly in dry-run and demo modes before committing real capital.

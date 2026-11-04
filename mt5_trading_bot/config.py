@@ -88,4 +88,12 @@ class Config(BaseModel):
     LOG_LEVEL: str = Field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO"))
     POLL_INTERVAL_SECONDS: float = Field(default_factory=lambda: float(os.getenv("POLL_INTERVAL_SECONDS", "1.0")))
 
+    # Database Configuration (PostgreSQL / SQLite fallback)
+    DATABASE_URL: str = Field(default_factory=lambda: os.getenv("DATABASE_URL", "sqlite:///./jadutona_algo.db"))
+
+    # Security & Authentication
+    API_AUTH_ENABLED: bool = Field(default_factory=lambda: os.getenv("API_AUTH_ENABLED", "false").lower() == "true")
+    API_SECRET_KEY: str = Field(default_factory=lambda: os.getenv("API_SECRET_KEY", "jadutona-algo-super-secret-key-change-me-in-production"))
+    ADMIN_TOKEN: str = Field(default_factory=lambda: os.getenv("ADMIN_TOKEN", os.getenv("API_SECRET_KEY", "jadutona-algo-super-secret-key-change-me-in-production")))
+
 config = Config()
