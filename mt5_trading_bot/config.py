@@ -13,16 +13,16 @@ else:
 
 class Config(BaseModel):
     # MT5 Account & Connection
-    MT5_LOGIN: int = Field(default_factory=lambda: int(os.getenv("MT5_LOGIN", "0")))
-    MT5_PASSWORD: str = Field(default_factory=lambda: os.getenv("MT5_PASSWORD", ""))
-    MT5_SERVER: str = Field(default_factory=lambda: os.getenv("MT5_SERVER", ""))
-    MT5_PATH: str = Field(default_factory=lambda: os.getenv("MT5_PATH", ""))
+    MT5_LOGIN: int = Field(default_factory=lambda: int(os.getenv("MT5_LOGIN", "0").strip()))
+    MT5_PASSWORD: str = Field(default_factory=lambda: os.getenv("MT5_PASSWORD", "").strip())
+    MT5_SERVER: str = Field(default_factory=lambda: os.getenv("MT5_SERVER", "").strip())
+    MT5_PATH: str = Field(default_factory=lambda: os.getenv("MT5_PATH", "").strip())
     MT5_TIMEOUT: int = Field(default_factory=lambda: int(os.getenv("MT5_TIMEOUT", "120000")))
-    EXPECTED_MT5_ACCOUNT: int = Field(default_factory=lambda: int(os.getenv("EXPECTED_MT5_ACCOUNT", os.getenv("MT5_LOGIN", "0"))))
-    EXPECTED_MT5_SERVER: str = Field(default_factory=lambda: os.getenv("EXPECTED_MT5_SERVER", os.getenv("MT5_SERVER", "")))
+    EXPECTED_MT5_ACCOUNT: int = Field(default_factory=lambda: int(os.getenv("EXPECTED_MT5_ACCOUNT", os.getenv("MT5_LOGIN", "0")).strip()))
+    EXPECTED_MT5_SERVER: str = Field(default_factory=lambda: os.getenv("EXPECTED_MT5_SERVER", os.getenv("MT5_SERVER", "")).strip())
 
     # Market Data
-    SYMBOL: str = Field(default_factory=lambda: os.getenv("SYMBOL", "XAUUSD"))
+    SYMBOL: str = Field(default_factory=lambda: os.getenv("SYMBOL", "XAUUSD").strip())
     TIMEFRAME: str = Field(default_factory=lambda: os.getenv("TIMEFRAME", "M5"))
     MAX_BARS: int = Field(default_factory=lambda: int(os.getenv("MAX_BARS", "1000")))
 

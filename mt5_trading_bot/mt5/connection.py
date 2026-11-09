@@ -148,7 +148,15 @@ class MT5Connection:
                 return True
 
             err_code, err_msg = mt5.last_error()
-            if err_code == -10005 or "timeout" in str(err_msg).lower() or "ipc" in str(err_msg).lower():
+            if err_code == -6 or "authorization failed" in str(err_msg).lower():
+                category = "AUTH_FAILED"
+                msg = (
+                    f"AUTHORIZATION FAILED ({err_code}, {err_msg}): "
+                    "The MT5 account has expired or the terminal is not logged into a valid account. "
+                    "Fix: Open MetaTrader 5 -> File -> Open an Account (create a new demo) or Login to Trade Account, "
+                    "then update MT5_LOGIN, MT5_PASSWORD, and MT5_SERVER in your .env file."
+                )
+            elif err_code == -10005 or "timeout" in str(err_msg).lower() or "ipc" in str(err_msg).lower():
                 category = "IPC_TIMEOUT"
                 msg = f"IPC TIMEOUT: MT5 terminal did not respond within {self.timeout / 1000:.0f}s."
             else:
