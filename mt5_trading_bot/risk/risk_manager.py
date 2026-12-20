@@ -13,6 +13,8 @@ class RiskManager:
         self.daily_starting_balance: Optional[float] = None
         self.trades_today_count: int = 0
         self.consecutive_losses: int = 0
+        self.last_seen_tick_time: Optional[float] = None
+        self.last_local_tick_time: Optional[float] = None
 
     def reset_daily_stats(self, balance: float):
         """Reset daily tracking metrics at market day start."""
@@ -162,13 +164,19 @@ class RiskManager:
         now_ts = datetime.datetime.now(datetime.timezone.utc).timestamp()
         time_diff = tick.time - now_ts
 
-        # Handle broker server clock offset (e.g. UTC+2/UTC+3) vs UTC local time
-        if abs(time_diff) > 900:
-            broker_offset = round(time_diff / 1800.0) * 1800.0
-            broker_now = now_ts + broker_offset
-            tick_age_s = max(0.0, broker_now - tick.time)
-        else:
+        # Handle broker server clock offset vs local time:
+        # If tick.time is within 900s of local UTC (e.g. mock tests or local broker), compare directly.
+        # If difference exceeds 900s (broker operates on non-UTC timezone), track elapsed time
+        # since the latest live tick was received to avoid clock-drift false positives.
+        if abs(time_diff) <= 900:
             tick_age_s = max(0.0, now_ts - tick.time)
+        else:
+            if self.last_seen_tick_time is None or tick.time > self.last_seen_tick_time:
+                self.last_seen_tick_time = tick.time
+                self.last_local_tick_time = now_ts
+                tick_age_s = 0.0
+            else:
+                tick_age_s = max(0.0, now_ts - (self.last_local_tick_time or now_ts))
 
         metadata["tick_age_s"] = tick_age_s
 
