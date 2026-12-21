@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 
@@ -23,7 +23,15 @@ class Config(BaseModel):
 
     # Market Data
     SYMBOL: str = Field(default_factory=lambda: os.getenv("SYMBOL", "XAUUSD").strip())
-    TIMEFRAME: str = Field(default_factory=lambda: os.getenv("TIMEFRAME", "M5"))
+    EXECUTION_TIMEFRAME: str = Field(default_factory=lambda: os.getenv("EXECUTION_TIMEFRAME", os.getenv("TIMEFRAME", "M5")).strip().upper())
+    TIMEFRAME: str = Field(default_factory=lambda: os.getenv("EXECUTION_TIMEFRAME", os.getenv("TIMEFRAME", "M5")).strip().upper())
+    LEVEL_TIMEFRAMES: List[str] = Field(
+        default_factory=lambda: [
+            t.strip().upper()
+            for t in os.getenv("LEVEL_TIMEFRAMES", "H4,H1,M15,M5").split(",")
+            if t.strip()
+        ]
+    )
     MAX_BARS: int = Field(default_factory=lambda: int(os.getenv("MAX_BARS", "1000")))
 
     # Safety Controls & Execution Mode

@@ -114,7 +114,7 @@ class OrderExecutionManager:
             "sl": sl or 0.0,
             "tp": tp or 0.0,
             "retcode": result.retcode,
-            "result_comment": result.comment
+            "result_comment": f"{result.comment} [{comment}]" if comment else result.comment,
         }
         log_trade_to_csv(trade_log)
 

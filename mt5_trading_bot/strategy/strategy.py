@@ -14,6 +14,7 @@ from .iss import update_iss_state, reset_bull_iss, reset_bear_iss
 from .analyzer import update_level_analyzer
 from .bos_choch import detect_structure_shifts, StructureEvent
 from ..utils.logger import logger
+from ..utils.time_utils import timeframe_to_timedelta
 
 class StrategyEngine:
     """
@@ -21,8 +22,14 @@ class StrategyEngine:
     Processes candles sequentially bar-by-bar without look-ahead bias.
     """
 
-    def __init__(self, config_obj: Any = None):
+    def __init__(self, config_obj: Any = None, timeframe: Optional[str] = None):
         self.config = config_obj
+        self.timeframe = (
+            timeframe
+            or getattr(config_obj, "EXECUTION_TIMEFRAME", None)
+            or getattr(config_obj, "TIMEFRAME", "M5")
+        ).upper()
+        self.tf_delta = timeframe_to_timedelta(self.timeframe)
         self.state = StrategyState()
 
         # Strategy options
@@ -42,7 +49,7 @@ class StrategyEngine:
         self.analyzer_target_pips = getattr(config_obj, "ANALYZER_TARGET_PIPS", 150.0)
         self.analyzer_loss_pips = getattr(config_obj, "ANALYZER_LOSS_PIPS", 50.0)
 
-    def process_bar(self, df: pd.DataFrame, bar_index: int) -> List[StructureEvent]:
+    def process_bar(self, df: pd.DataFrame, bar_index: int, bar_time: Optional[Any] = None) -> List[StructureEvent]:
         """
         Process single closed candle sequentially.
         Main entry point for strategy state updates.
@@ -58,6 +65,9 @@ class StrategyEngine:
 
         curr = df.iloc[-1]
         prev = df.iloc[-2]
+
+        raw_bar_time = bar_time if bar_time is not None else (curr["time"] if "time" in df.columns and pd.notna(curr["time"]) else None)
+        bar_close_time = (pd.to_datetime(raw_bar_time, utc=True) + self.tf_delta) if raw_bar_time is not None else None
 
         open_c, high_c, low_c, close_c = float(curr["open"]), float(curr["high"]), float(curr["low"]), float(curr["close"])
         open_p, high_p, low_p, close_p = float(prev["open"]), float(prev["high"]), float(prev["low"]), float(prev["close"])
@@ -104,29 +114,29 @@ class StrategyEngine:
                 delete_latest_tjl1_by_left(self.state.levels, self.state.tjl1.bar)
 
             if dual_choch_hit:
-                promote_last_choch_levels_to_best(self.state.levels, self.state.lastQmlLeft, bar_index)
+                promote_last_choch_levels_to_best(self.state.levels, self.state.lastQmlLeft, bar_index, born_time=bar_close_time)
                 rh_off = bar_index - self.state.runHigh.bar
                 if rh_off >= 0 and self.state.runHigh.bar in df["bar_index"].values:
                     r_rh = df[df["bar_index"] == self.state.runHigh.bar].iloc[0]
                     add_level(self.state.levels, self.state.runHigh.bar, float(r_rh["open"]), float(r_rh["close"]),
-                              float(r_rh["high"]), float(r_rh["low"]), True, "blue", "D-CHOCH DT", 5, bar_index, bar_index, self.zone_body_pct)
+                              float(r_rh["high"]), float(r_rh["low"]), True, "blue", "D-CHOCH DT", 5, bar_index, bar_index, self.zone_body_pct, born_time=bar_close_time)
             else:
                 freeze_previous_choch_levels(self.state.levels)
                 # Add SBR
                 if self.state.lastCL.bar in df["bar_index"].values:
                     r_cl = df[df["bar_index"] == self.state.lastCL.bar].iloc[0]
                     add_level(self.state.levels, self.state.lastCL.bar, float(r_cl["open"]), float(r_cl["close"]),
-                              float(r_cl["high"]), float(r_cl["low"]), False, "red", "SBR", 3, bar_index, bar_index, self.zone_body_pct)
+                              float(r_cl["high"]), float(r_cl["low"]), False, "red", "SBR", 3, bar_index, bar_index, self.zone_body_pct, born_time=bar_close_time)
                 # Add DT
                 if self.state.runHigh.bar != self.state.tjl1.bar and self.state.runHigh.bar in df["bar_index"].values:
                     r_rh = df[df["bar_index"] == self.state.runHigh.bar].iloc[0]
                     add_level(self.state.levels, self.state.runHigh.bar, float(r_rh["open"]), float(r_rh["close"]),
-                              float(r_rh["high"]), float(r_rh["low"]), True, "blue", "DT", 5, bar_index, bar_index, self.zone_body_pct)
+                              float(r_rh["high"]), float(r_rh["low"]), True, "blue", "DT", 5, bar_index, bar_index, self.zone_body_pct, born_time=bar_close_time)
                 # Add SELL QML
                 if self.state.tjl1Set and self.state.tjl1.bar in df["bar_index"].values:
                     r_tj = df[df["bar_index"] == self.state.tjl1.bar].iloc[0]
                     add_level(self.state.levels, self.state.tjl1.bar, float(r_tj["open"]), float(r_tj["close"]),
-                              float(r_tj["high"]), float(r_tj["low"]), True, "purple", "SELL QML", 7, bar_index, bar_index, self.zone_body_pct)
+                              float(r_tj["high"]), float(r_tj["low"]), True, "purple", "SELL QML", 7, bar_index, bar_index, self.zone_body_pct, born_time=bar_close_time)
                     self.state.lastQmlLeft = self.state.tjl1.bar
                     self.state.lastQmlTop = float(r_tj["high"])
                     self.state.lastQmlBot = float(r_tj["low"])
@@ -154,28 +164,28 @@ class StrategyEngine:
                 delete_latest_tjl1_by_left(self.state.levels, self.state.tjl1.bar)
 
             if dual_choch_hit:
-                promote_last_choch_levels_to_best(self.state.levels, self.state.lastQmlLeft, bar_index)
+                promote_last_choch_levels_to_best(self.state.levels, self.state.lastQmlLeft, bar_index, born_time=bar_close_time)
                 if self.state.runLow.bar in df["bar_index"].values:
                     r_rl = df[df["bar_index"] == self.state.runLow.bar].iloc[0]
                     add_level(self.state.levels, self.state.runLow.bar, float(r_rl["open"]), float(r_rl["close"]),
-                              float(r_rl["high"]), float(r_rl["low"]), False, "blue", "D-CHOCH DB", 6, bar_index, bar_index, self.zone_body_pct)
+                              float(r_rl["high"]), float(r_rl["low"]), False, "blue", "D-CHOCH DB", 6, bar_index, bar_index, self.zone_body_pct, born_time=bar_close_time)
             else:
                 freeze_previous_choch_levels(self.state.levels)
                 # Add RBS
                 if self.state.lastCH.bar in df["bar_index"].values:
                     r_ch = df[df["bar_index"] == self.state.lastCH.bar].iloc[0]
                     add_level(self.state.levels, self.state.lastCH.bar, float(r_ch["open"]), float(r_ch["close"]),
-                              float(r_ch["high"]), float(r_ch["low"]), True, "green", "RBS", 4, bar_index, bar_index, self.zone_body_pct)
+                              float(r_ch["high"]), float(r_ch["low"]), True, "green", "RBS", 4, bar_index, bar_index, self.zone_body_pct, born_time=bar_close_time)
                 # Add DB
                 if self.state.runLow.bar != self.state.tjl1.bar and self.state.runLow.bar in df["bar_index"].values:
                     r_rl = df[df["bar_index"] == self.state.runLow.bar].iloc[0]
                     add_level(self.state.levels, self.state.runLow.bar, float(r_rl["open"]), float(r_rl["close"]),
-                              float(r_rl["high"]), float(r_rl["low"]), False, "blue", "DB", 6, bar_index, bar_index, self.zone_body_pct)
+                              float(r_rl["high"]), float(r_rl["low"]), False, "blue", "DB", 6, bar_index, bar_index, self.zone_body_pct, born_time=bar_close_time)
                 # Add BUY QML
                 if self.state.tjl1Set and self.state.tjl1.bar in df["bar_index"].values:
                     r_tj = df[df["bar_index"] == self.state.tjl1.bar].iloc[0]
                     add_level(self.state.levels, self.state.tjl1.bar, float(r_tj["open"]), float(r_tj["close"]),
-                              float(r_tj["high"]), float(r_tj["low"]), False, "purple", "BUY QML", 7, bar_index, bar_index, self.zone_body_pct)
+                              float(r_tj["high"]), float(r_tj["low"]), False, "purple", "BUY QML", 7, bar_index, bar_index, self.zone_body_pct, born_time=bar_close_time)
                     self.state.lastQmlLeft = self.state.tjl1.bar
                     self.state.lastQmlTop = float(r_tj["high"])
                     self.state.lastQmlBot = float(r_tj["low"])
@@ -208,11 +218,11 @@ class StrategyEngine:
                 if self.state.lastCH.bar in df["bar_index"].values:
                     r_ch2 = df[df["bar_index"] == self.state.lastCH.bar].iloc[0]
                     add_level(self.state.levels, self.state.tjl1.bar, float(r_ch2["open"]), float(r_ch2["close"]),
-                              float(r_ch2["high"]), float(r_ch2["low"]), True, "green", "BUY TJL1", 1, bar_index, bar_index, self.zone_body_pct)
+                              float(r_ch2["high"]), float(r_ch2["low"]), True, "green", "BUY TJL1", 1, bar_index, bar_index, self.zone_body_pct, born_time=bar_close_time)
                 if self.state.lastCL.bar in df["bar_index"].values:
                     r_cl2 = df[df["bar_index"] == self.state.lastCL.bar].iloc[0]
                     add_level(self.state.levels, self.state.tjl2.bar, float(r_cl2["open"]), float(r_cl2["close"]),
-                              float(r_cl2["high"]), float(r_cl2["low"]), False, "green", "BUY TJL2", 2, bar_index, bar_index, self.zone_body_pct)
+                              float(r_cl2["high"]), float(r_cl2["low"]), False, "green", "BUY TJL2", 2, bar_index, bar_index, self.zone_body_pct, born_time=bar_close_time)
 
                 self.state.issOrTjlSinceChoch = True
                 if self.show_ob:
@@ -235,11 +245,11 @@ class StrategyEngine:
                 if self.state.lastCL.bar in df["bar_index"].values:
                     r_cl2 = df[df["bar_index"] == self.state.lastCL.bar].iloc[0]
                     add_level(self.state.levels, self.state.tjl1.bar, float(r_cl2["open"]), float(r_cl2["close"]),
-                              float(r_cl2["high"]), float(r_cl2["low"]), False, "orange", "SELL TJL1", 1, bar_index, bar_index, self.zone_body_pct)
+                              float(r_cl2["high"]), float(r_cl2["low"]), False, "orange", "SELL TJL1", 1, bar_index, bar_index, self.zone_body_pct, born_time=bar_close_time)
                 if self.state.lastCH.bar in df["bar_index"].values:
                     r_ch2 = df[df["bar_index"] == self.state.lastCH.bar].iloc[0]
                     add_level(self.state.levels, self.state.tjl2.bar, float(r_ch2["open"]), float(r_ch2["close"]),
-                              float(r_ch2["high"]), float(r_ch2["low"]), True, "orange", "SELL TJL2", 2, bar_index, bar_index, self.zone_body_pct)
+                              float(r_ch2["high"]), float(r_ch2["low"]), True, "orange", "SELL TJL2", 2, bar_index, bar_index, self.zone_body_pct, born_time=bar_close_time)
 
                 self.state.issOrTjlSinceChoch = True
                 if self.show_ob:
@@ -274,7 +284,8 @@ class StrategyEngine:
 
         # 8. ISS State Machine Execution
         iss_event = update_iss_state(self.state, bar_index, open_c, close_c, high_c, low_c,
-                                     bullish_shift, bearish_shift, df, self.enable_iss, self.zone_body_pct)
+                                     bullish_shift, bearish_shift, df, self.enable_iss, self.zone_body_pct,
+                                     born_time=bar_close_time)
         if iss_event:
             events.append(StructureEvent(type=iss_event, bar_index=bar_index, price=close_c))
 

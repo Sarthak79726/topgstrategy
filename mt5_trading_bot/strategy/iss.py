@@ -45,7 +45,8 @@ def reset_bear_iss(state: StrategyState):
 
 def update_iss_state(state: StrategyState, bar_index: int, open_c: float, close_c: float, high_c: float, low_c: float,
                      bullish_shift: bool, bearish_shift: bool, df: pd.DataFrame,
-                     enable_iss: bool = True, zone_body_pct: float = 1.0) -> Optional[str]:
+                     enable_iss: bool = True, zone_body_pct: float = 1.0,
+                     born_time: Optional[Any] = None) -> Optional[str]:
     """
     Execute full 4-state ISS state machine for Bullish and Bearish ISS.
     Returns signal event string ("BULL_ISS4_CONFIRMED" / "BEAR_ISS4_CONFIRMED") if confirmed on current candle.
@@ -143,10 +144,10 @@ def update_iss_state(state: StrategyState, bar_index: int, open_c: float, close_
             o3, c3, h3, l3 = get_ohlc(state.bullIssAfterBreakRunHighBar)
             o4, c4, h4, l4 = get_ohlc(state.bullIssAfterBreakRunLowBar)
 
-            add_level_from_bar_ready(state.levels, state.bullIss1Bar, o1, c1, h1, l1, True, "yellow", "ISS 1", 29, bar_index, bar_index, bar_index, zone_body_pct)
-            add_level_from_bar_ready(state.levels, state.bullIss2Bar, o2, c2, h2, l2, False, "yellow", "ISS 2", 34, bar_index, bar_index, bar_index, zone_body_pct)
-            add_level_from_bar_ready(state.levels, state.bullIssAfterBreakRunHighBar, o3, c3, h3, l3, True, "yellow", "ISS 3", 30, bar_index, bar_index, bar_index, zone_body_pct)
-            add_level_from_bar_ready(state.levels, state.bullIssAfterBreakRunLowBar, o4, c4, h4, l4, False, "yellow", "ISS 4", 31, bar_index, bar_index, bar_index, zone_body_pct)
+            add_level_from_bar_ready(state.levels, state.bullIss1Bar, o1, c1, h1, l1, True, "yellow", "ISS 1", 29, bar_index, bar_index, bar_index, zone_body_pct, born_time=born_time)
+            add_level_from_bar_ready(state.levels, state.bullIss2Bar, o2, c2, h2, l2, False, "yellow", "ISS 2", 34, bar_index, bar_index, bar_index, zone_body_pct, born_time=born_time)
+            add_level_from_bar_ready(state.levels, state.bullIssAfterBreakRunHighBar, o3, c3, h3, l3, True, "yellow", "ISS 3", 30, bar_index, bar_index, bar_index, zone_body_pct, born_time=born_time)
+            add_level_from_bar_ready(state.levels, state.bullIssAfterBreakRunLowBar, o4, c4, h4, l4, False, "yellow", "ISS 4", 31, bar_index, bar_index, bar_index, zone_body_pct, born_time=born_time)
 
             state.trend = 1
             state.phase = 1
@@ -241,10 +242,10 @@ def update_iss_state(state: StrategyState, bar_index: int, open_c: float, close_
             o3, c3, h3, l3 = get_ohlc_b(state.bearIssAfterBreakRunLowBar)
             o4, c4, h4, l4 = get_ohlc_b(state.bearIssAfterBreakRunHighBar)
 
-            add_level_from_bar_ready(state.levels, state.bearIss1Bar, o1, c1, h1, l1, False, "yellow", "ISS 1", 29, bar_index, bar_index, bar_index, zone_body_pct)
-            add_level_from_bar_ready(state.levels, state.bearIss2Bar, o2, c2, h2, l2, True, "yellow", "ISS 2", 35, bar_index, bar_index, bar_index, zone_body_pct)
-            add_level_from_bar_ready(state.levels, state.bearIssAfterBreakRunLowBar, o3, c3, h3, l3, False, "yellow", "ISS 3", 32, bar_index, bar_index, bar_index, zone_body_pct)
-            add_level_from_bar_ready(state.levels, state.bearIssAfterBreakRunHighBar, o4, c4, h4, l4, True, "yellow", "ISS 4", 33, bar_index, bar_index, bar_index, zone_body_pct)
+            add_level_from_bar_ready(state.levels, state.bearIss1Bar, o1, c1, h1, l1, False, "yellow", "ISS 1", 29, bar_index, bar_index, bar_index, zone_body_pct, born_time=born_time)
+            add_level_from_bar_ready(state.levels, state.bearIss2Bar, o2, c2, h2, l2, True, "yellow", "ISS 2", 35, bar_index, bar_index, bar_index, zone_body_pct, born_time=born_time)
+            add_level_from_bar_ready(state.levels, state.bearIssAfterBreakRunLowBar, o3, c3, h3, l3, False, "yellow", "ISS 3", 32, bar_index, bar_index, bar_index, zone_body_pct, born_time=born_time)
+            add_level_from_bar_ready(state.levels, state.bearIssAfterBreakRunHighBar, o4, c4, h4, l4, True, "yellow", "ISS 4", 33, bar_index, bar_index, bar_index, zone_body_pct, born_time=born_time)
 
             state.trend = -1
             state.phase = 1

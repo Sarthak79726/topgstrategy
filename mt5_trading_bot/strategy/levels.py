@@ -1,4 +1,4 @@
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 import numpy as np
 from .state import Level, StrategyState
 from .candles import candle_zone, is_tapped
@@ -49,7 +49,7 @@ def best_level_text(kind: int, direction: int) -> str:
 
 def add_level(levels: List[Level], left_: int, o: float, c: float, h: float, l: float,
               is_high: bool, col: str, txt: str, kind: int, born_bar: int, right_: int,
-              zone_body_pct: float = 1.0):
+              zone_body_pct: float = 1.0, born_time: Optional[Any] = None):
     """Add a new Level object to the levels list."""
     top_, bot_ = candle_zone(o, c, h, l, is_high, zone_body_pct)
     direction = level_dir(kind, is_high, txt)
@@ -57,21 +57,23 @@ def add_level(levels: List[Level], left_: int, o: float, c: float, h: float, l: 
     lv = Level(
         left=left_, right=right_, top=top_, bot=bot_, col=col, txt=disp_txt,
         kind=kind, dir=direction, active=True, deleted=False, stopReady=False,
-        stopReadyBar=0, bornBar=born_bar
+        stopReadyBar=0, bornBar=born_bar, bornTime=born_time
     )
     levels.append(lv)
 
 def add_level_from_bar_ready(levels: List[Level], left_bar: int, src_o: float, src_c: float, src_h: float, src_l: float,
                              is_high: bool, col: str, txt: str, kind: int, born_bar: int, ready_bar: int,
-                             zone_body_pct: float = 1.0):
+                             right_bar: Optional[int] = None, zone_body_pct: float = 1.0,
+                             born_time: Optional[Any] = None):
     """Add a Level object with stopReady set to True (used for ISS levels)."""
     top_, bot_ = candle_zone(src_o, src_c, src_h, src_l, is_high, zone_body_pct)
     direction = level_dir(kind, is_high, txt)
     disp_txt = level_display_text(kind, direction, txt)
     lv = Level(
-        left=left_bar, right=right_bar, top=top_, bot=bot_, col=col, txt=disp_txt,
+        left=left_bar, right=right_bar if right_bar is not None else born_bar,
+        top=top_, bot=bot_, col=col, txt=disp_txt,
         kind=kind, dir=direction, active=True, deleted=False, stopReady=True,
-        stopReadyBar=ready_bar, bornBar=born_bar
+        stopReadyBar=ready_bar, bornBar=born_bar, bornTime=born_time
     )
     levels.append(lv)
 
@@ -90,7 +92,8 @@ def freeze_previous_choch_levels(levels: List[Level]):
         if not lv.deleted and lv.active and 3 <= lv.kind <= 7:
             lv.active = False
 
-def promote_last_choch_levels_to_best(levels: List[Level], qml_left: Optional[int], bar_index: int):
+def promote_last_choch_levels_to_best(levels: List[Level], qml_left: Optional[int], bar_index: int,
+                                        born_time: Optional[Any] = None):
     """Promote previous CHOCH levels to Best (D-CHOCH) levels upon Dual-CHOCH occurrence."""
     if qml_left is None or len(levels) == 0:
         return
@@ -123,6 +126,7 @@ def promote_last_choch_levels_to_best(levels: List[Level], qml_left: Optional[in
                         found_best.active = True
                         found_best.right = bar_index
                         found_best.bornBar = bar_index
+                        found_best.bornTime = born_time
                         found_best.stopReady = False
                         found_best.stopReadyBar = 0
                         found_best.col = best_col
@@ -136,7 +140,8 @@ def promote_last_choch_levels_to_best(levels: List[Level], qml_left: Optional[in
                     new_best = Level(
                         left=src_lv.left, right=bar_index, top=src_lv.top, bot=src_lv.bot,
                         col=best_col, txt=best_txt, kind=8, dir=src_lv.dir, active=True,
-                        deleted=False, stopReady=False, stopReadyBar=0, bornBar=bar_index
+                        deleted=False, stopReady=False, stopReadyBar=0, bornBar=bar_index,
+                        bornTime=born_time
                     )
                     levels.append(new_best)
 

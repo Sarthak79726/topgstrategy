@@ -277,7 +277,8 @@ class StateSyncService:
             "current_price": float(market_state.get("current_price", 0.0)),
             "ema132": float(market_state.get("ema132", 0.0)),
             "ema_status": market_state.get("ema_status", "NEUTRAL"),
-            "active_levels": active_levels
+            "active_levels": active_levels,
+            "timeframes": market_state.get("timeframes", {})
         }
 
     def get_risk_config(self) -> Dict[str, Any]:

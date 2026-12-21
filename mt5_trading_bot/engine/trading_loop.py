@@ -61,16 +61,30 @@ class LiveTradingLoop:
             dry_run=self.dry_run
         )
 
-        self.engine = StrategyEngine(config)
+        self.level_timeframes = [
+            str(tf).strip().upper()
+            for tf in getattr(config, "LEVEL_TIMEFRAMES", ["H4", "H1", "M15", "M5"])
+            if str(tf).strip()
+        ]
+        self.execution_timeframe = str(
+            getattr(config, "EXECUTION_TIMEFRAME", getattr(config, "TIMEFRAME", "M5"))
+        ).strip().upper()
+        if self.execution_timeframe not in self.level_timeframes:
+            self.level_timeframes.append(self.execution_timeframe)
+
+        self.engines: Dict[str, StrategyEngine] = {
+            tf: StrategyEngine(config, timeframe=tf) for tf in self.level_timeframes
+        }
         self.signal_generator = SignalGenerator(
             symbol=config.SYMBOL,
-            timeframe=config.TIMEFRAME,
+            timeframe=self.execution_timeframe,
             default_sl_pips=config.DEFAULT_SL_PIPS,
             default_tp_pips=config.DEFAULT_TP_PIPS
         )
 
-        self.last_closed_bar_time: Optional[pd.Timestamp] = None
-        self.last_bar_index: int = 0
+        self.last_closed_bar_times: Dict[str, Optional[pd.Timestamp]] = {tf: None for tf in self.level_timeframes}
+        self.last_bar_indices: Dict[str, int] = {tf: 0 for tf in self.level_timeframes}
+        self.pending_mtf_events: Dict[str, List[Any]] = {tf: [] for tf in self.level_timeframes}
         self.warmup_completed: bool = False
         self.processed_signal_keys: Set[str] = self._load_persisted_signals()
         self.last_heartbeat_time: float = 0.0
@@ -80,6 +94,30 @@ class LiveTradingLoop:
         self._stop_requested: bool = False
         self.tracked_positions: Dict[int, Dict[str, Any]] = {}
         self.verified_mode_str: str = "PAPER"
+
+    @property
+    def engine(self) -> StrategyEngine:
+        return self.engines[self.execution_timeframe]
+
+    @engine.setter
+    def engine(self, value: StrategyEngine):
+        self.engines[self.execution_timeframe] = value
+
+    @property
+    def last_closed_bar_time(self) -> Optional[pd.Timestamp]:
+        return self.last_closed_bar_times[self.execution_timeframe]
+
+    @last_closed_bar_time.setter
+    def last_closed_bar_time(self, value: Optional[pd.Timestamp]):
+        self.last_closed_bar_times[self.execution_timeframe] = value
+
+    @property
+    def last_bar_index(self) -> int:
+        return self.last_bar_indices[self.execution_timeframe]
+
+    @last_bar_index.setter
+    def last_bar_index(self, value: int):
+        self.last_bar_indices[self.execution_timeframe] = value
 
     def stop(self):
         """Signal the trading loop to terminate cleanly."""
@@ -100,6 +138,19 @@ class LiveTradingLoop:
         free_margin = float(acc_info.get("free_margin", equity))
         floating_pnl = sum(float(p.get("profit", 0.0)) for p in open_pos_list)
 
+        tf_status = {}
+        for tf, eng in self.engines.items():
+            t_val = getattr(eng.state, "trend", 0)
+            tf_status[tf] = {
+                "trend": "BULLISH" if t_val == 1 else ("BEARISH" if t_val == -1 else "NEUTRAL"),
+                "phase": int(getattr(eng.state, "phase", 1)),
+                "active_levels_count": len([
+                    lv for lv in getattr(eng.state, "levels", [])
+                    if getattr(lv, "active", False) and not getattr(lv, "deleted", False)
+                ]),
+                "last_closed_candle": str(self.last_closed_bar_times.get(tf)) if self.last_closed_bar_times.get(tf) else None,
+            }
+
         status_data = {
             "pid": os.getpid(),
             "status": status,
@@ -116,7 +167,10 @@ class LiveTradingLoop:
             "free_margin": free_margin,
             "floating_pnl": floating_pnl,
             "symbol": self.config.SYMBOL,
-            "timeframe": self.config.TIMEFRAME,
+            "timeframe": self.execution_timeframe,
+            "execution_timeframe": self.execution_timeframe,
+            "level_timeframes": self.level_timeframes,
+            "timeframes": tf_status,
             "open_positions_count": len(open_pos_list),
             "open_positions": open_pos_list,
             "trades_today": self.risk_manager.trades_today_count,
@@ -134,26 +188,45 @@ class LiveTradingLoop:
             logger.debug(f"Could not update status file: {e}")
 
     def update_market_state(self, df: pd.DataFrame):
-        """Sync live market rates and calculated SMC levels for FastAPI telemetry."""
+        """Sync live market rates and calculated MTF SMC levels for FastAPI telemetry."""
         if df is None or df.empty:
             return
         try:
             curr_close = float(df["close"].iloc[-1])
             ema_val = float(df["ema100"].iloc[-1]) if "ema100" in df else curr_close
-            trend_str = "BULLISH" if getattr(self.engine.state, "trend", 0) == 1 else (
-                "BEARISH" if getattr(self.engine.state, "trend", 0) == -1 else "NEUTRAL"
+            exec_state = self.engines[self.execution_timeframe].state
+            trend_str = "BULLISH" if getattr(exec_state, "trend", 0) == 1 else (
+                "BEARISH" if getattr(exec_state, "trend", 0) == -1 else "NEUTRAL"
             )
             ema_status = "ABOVE" if curr_close >= ema_val else "BELOW"
 
-            active_lvls = []
-            for lv in getattr(self.engine.state, "levels", []):
-                if getattr(lv, "active", False) and not getattr(lv, "deleted", False):
-                    active_lvls.append({
-                        "txt": getattr(lv, "txt", ""),
-                        "top": round(float(getattr(lv, "top", 0.0)), 2),
-                        "bot": round(float(getattr(lv, "bot", 0.0)), 2),
-                        "dir": int(getattr(lv, "dir", 0))
-                    })
+            timeframes_payload: Dict[str, Any] = {}
+            active_lvls: list = []
+            for tf in self.level_timeframes:
+                eng = self.engines.get(tf)
+                if eng is None:
+                    continue
+                tf_trend_val = getattr(eng.state, "trend", 0)
+                tf_trend_str = "BULLISH" if tf_trend_val == 1 else ("BEARISH" if tf_trend_val == -1 else "NEUTRAL")
+                tf_levels = []
+                for lv in getattr(eng.state, "levels", []):
+                    if getattr(lv, "active", False) and not getattr(lv, "deleted", False):
+                        born_t = getattr(lv, "bornTime", None)
+                        lvl_dict = {
+                            "tf": tf,
+                            "txt": getattr(lv, "txt", ""),
+                            "top": round(float(getattr(lv, "top", 0.0)), 2),
+                            "bot": round(float(getattr(lv, "bot", 0.0)), 2),
+                            "dir": int(getattr(lv, "dir", 0)),
+                            "bornTime": str(born_t) if born_t is not None else None,
+                        }
+                        tf_levels.append(lvl_dict)
+                        active_lvls.append(lvl_dict)
+                timeframes_payload[tf] = {
+                    "trend": tf_trend_str,
+                    "phase": int(getattr(eng.state, "phase", 1)),
+                    "active_levels": tf_levels[-15:],
+                }
 
             rates_data = []
             tail_df = df.tail(50)
@@ -171,7 +244,8 @@ class LiveTradingLoop:
                 "current_price": round(curr_close, 2),
                 "ema132": round(ema_val, 2),
                 "ema_status": ema_status,
-                "active_levels": active_lvls[-10:],
+                "active_levels": active_lvls[-20:],
+                "timeframes": timeframes_payload,
                 "rates": rates_data,
                 "updated_at": datetime.now(timezone.utc).isoformat()
             }
@@ -320,16 +394,49 @@ class LiveTradingLoop:
 
     def perform_warmup(self):
         """
-        Historical warmup:
-        Fetch historical candles, initialize StrategyEngine indicators and structure,
-        record past signals to deduplication store, and transition to live.
+        Historical MTF warmup:
+        Fetch historical candles across LEVEL_TIMEFRAMES (H4, H1, M15, M5), initialize each
+        StrategyEngine independently on completed bars (df.iloc[:-1]), record past signals
+        to the deduplication store, and transition to live execution on newly closed M5 bars.
         NEVER sends market orders during warmup!
         """
-        logger.info(f"[WARMUP] Fetching historical {self.config.TIMEFRAME} bars for {self.config.SYMBOL} (count={self.config.MAX_BARS})...")
+        warmup_signals_count = 0
+        exec_completed_bars: Optional[pd.DataFrame] = None
+        htf_list = [tf for tf in self.level_timeframes if tf != self.execution_timeframe]
+
+        # 1. Warm up Higher Timeframes first (H4 -> H1 -> M15)
+        for tf in htf_list:
+            logger.info(f"[WARMUP] Fetching historical {tf} bars for {self.config.SYMBOL} (count={self.config.MAX_BARS})...")
+            df_tf = self.market_data.get_rates_dataframe(
+                symbol=self.config.SYMBOL,
+                timeframe=tf,
+                count=self.config.MAX_BARS,
+            )
+            self.engines[tf] = StrategyEngine(self.config, timeframe=tf)
+            if df_tf is None or df_tf.empty or len(df_tf) < 2:
+                logger.warning(f"[WARMUP] No historical {tf} candle data returned from MT5.")
+                continue
+
+            df_tf = df_tf.copy().reset_index(drop=True)
+            df_tf["time"] = pd.to_datetime(df_tf["time"], utc=True)
+            completed_tf = df_tf.iloc[:-1].copy().reset_index(drop=True)
+            completed_tf["bar_index"] = np.arange(len(completed_tf))
+
+            eng = self.engines[tf]
+            for i in range(2, len(completed_tf)):
+                sub_df = completed_tf.iloc[: i + 1]
+                eng.process_bar(sub_df, i)
+
+            self.last_closed_bar_times[tf] = completed_tf["time"].iloc[-1]
+            self.last_bar_indices[tf] = len(completed_tf) - 1
+
+        # 2. Warm up Execution Timeframe (M5) and record historical signals without executing orders
+        exec_tf = self.execution_timeframe
+        logger.info(f"[WARMUP] Fetching historical {exec_tf} bars for {self.config.SYMBOL} (count={self.config.MAX_BARS})...")
         df = self.market_data.get_rates_dataframe(
             symbol=self.config.SYMBOL,
-            timeframe=self.config.TIMEFRAME,
-            count=self.config.MAX_BARS
+            timeframe=exec_tf,
+            count=self.config.MAX_BARS,
         )
 
         if df is None or df.empty or len(df) < 2:
@@ -339,19 +446,30 @@ class LiveTradingLoop:
 
         df = df.copy().reset_index(drop=True)
         df["time"] = pd.to_datetime(df["time"], utc=True)
-        self.update_market_state(df)
 
         # Historical completed bars: df.iloc[:-1] (last candle df.iloc[-1] is the unclosed forming candle)
-        completed_bars = df.iloc[:-1].copy().reset_index(drop=True)
-        completed_bars["bar_index"] = np.arange(len(completed_bars))
-        warmup_signals_count = 0
+        exec_completed_bars = df.iloc[:-1].copy().reset_index(drop=True)
+        exec_completed_bars["bar_index"] = np.arange(len(exec_completed_bars))
 
-        self.engine = StrategyEngine(self.config)
+        self.engines[exec_tf] = StrategyEngine(self.config, timeframe=exec_tf)
+        exec_eng = self.engines[exec_tf]
 
-        for i in range(2, len(completed_bars)):
-            sub_df = completed_bars.iloc[:i+1]
-            events = self.engine.process_bar(sub_df, i)
-            sig = self.signal_generator.generate_signal(self.engine.state, events, sub_df, i, self.config.TAP_SOURCE)
+        for i in range(2, len(exec_completed_bars)):
+            sub_df = exec_completed_bars.iloc[: i + 1]
+            events = exec_eng.process_bar(sub_df, i)
+            sig = self.signal_generator.generate_signal(
+                exec_eng.state,
+                events,
+                sub_df,
+                i,
+                self.config.TAP_SOURCE,
+                mtf_engines=self.engines,
+                mtf_events={exec_tf: events},
+                level_timeframes=self.level_timeframes,
+                execution_tf=exec_tf,
+                stop_on_tap=self.config.STOP_ON_TAP,
+                stop_iss_34_by_wick_tap=self.config.STOP_ISS_34_BY_WICK_TAP,
+            )
             if sig:
                 warmup_signals_count += 1
                 sig_key = sig.signal_id
@@ -359,22 +477,27 @@ class LiveTradingLoop:
                     "source": "WARMUP",
                     "time": str(sig.timestamp),
                     "direction": sig.direction,
-                    "component": sig.strategy_component
+                    "source_timeframe": (sig.confidence_metadata or {}).get("source_timeframe", exec_tf),
+                    "component": sig.strategy_component,
                 })
                 logger.debug(f"[WARMUP] Recorded past historical signal {sig.signal_id} ({sig.direction} @ {sig.entry_price:.2f})")
 
-        active_levels = len([lv for lv in self.engine.state.levels if lv.active and not lv.deleted])
-        last_closed_time = completed_bars["time"].iloc[-1]
-        self.last_closed_bar_time = last_closed_time
-        self.last_bar_index = len(completed_bars) - 1
+        last_closed_time = exec_completed_bars["time"].iloc[-1]
+        self.last_closed_bar_times[exec_tf] = last_closed_time
+        self.last_bar_indices[exec_tf] = len(exec_completed_bars) - 1
+        self.pending_mtf_events = {tf: [] for tf in self.level_timeframes}
         self.warmup_completed = True
 
-        logger.info(
-            f"[WARMUP] Completed initialization across {len(completed_bars)} completed bars. "
-            f"Active levels: {active_levels} | Recorded {warmup_signals_count} historical signals (all skipped for live execution)."
+        tf_summary = ", ".join(
+            f"{tf}:{len([lv for lv in self.engines[tf].state.levels if lv.active and not lv.deleted])}"
+            for tf in self.level_timeframes
         )
-        logger.info(f"[WARMUP] Last closed candle open: {last_closed_time} UTC (Bar Index: {self.last_bar_index}). Transitioning to LIVE processing on newly closed candles...")
-        self.update_market_state(completed_bars)
+        logger.info(
+            f"[WARMUP] Completed MTF initialization across {len(exec_completed_bars)} {exec_tf} bars. "
+            f"Active levels ({tf_summary}) | Recorded {warmup_signals_count} historical signals (all skipped for live execution)."
+        )
+        logger.info(f"[WARMUP] Last closed {exec_tf} candle open: {last_closed_time} UTC (Bar Index: {self.last_bar_index}). Transitioning to LIVE processing on newly closed {exec_tf} candles...")
+        self.update_market_state(exec_completed_bars)
 
     def manage_open_positions(self):
         """
@@ -464,19 +587,58 @@ class LiveTradingLoop:
         # 2. Position Management & Tracking
         self.manage_open_positions()
 
-        # 3. Fetch Latest Rates Snapshot
-        df = self.market_data.get_rates_dataframe(
-            symbol=self.config.SYMBOL,
-            timeframe=self.config.TIMEFRAME,
-            count=self.config.MAX_BARS
-        )
+        # 3. Fetch Latest Rates Snapshots across MTF (H4, H1, M15, M5)
+        exec_tf = self.execution_timeframe
+        tf_frames: Dict[str, pd.DataFrame] = {}
+        for tf in self.level_timeframes:
+            df_tf = self.market_data.get_rates_dataframe(
+                symbol=self.config.SYMBOL,
+                timeframe=tf,
+                count=self.config.MAX_BARS,
+            )
+            if df_tf is not None and len(df_tf) >= 2:
+                norm_df = df_tf.copy().reset_index(drop=True)
+                norm_df["time"] = pd.to_datetime(norm_df["time"], utc=True)
+                tf_frames[tf] = norm_df
 
+        df = tf_frames.get(exec_tf)
         if df is None or len(df) < 2:
             logger.warning(f"[POLL] Waiting for next completed candle: Market data temporarily unavailable for {self.config.SYMBOL}")
             return
 
-        df = df.copy().reset_index(drop=True)
-        df["time"] = pd.to_datetime(df["time"], utc=True)
+        # 4. Update HTF StrategyEngines ONLY when a new closed candle appears on that timeframe
+        for tf in self.level_timeframes:
+            if tf == exec_tf:
+                continue
+            df_tf = tf_frames.get(tf)
+            if df_tf is None or len(df_tf) < 2:
+                continue
+            completed_tf = df_tf.iloc[:-1]
+            prev_tf_time = self.last_closed_bar_times.get(tf)
+            if prev_tf_time is None:
+                new_tf_bars = completed_tf.iloc[-1:]
+            else:
+                new_tf_bars = completed_tf[completed_tf["time"] > prev_tf_time]
+
+            if not new_tf_bars.empty:
+                eng_tf = self.engines[tf]
+                for _, tf_row in new_tf_bars.iterrows():
+                    tf_open_utc = tf_row["time"]
+                    self.last_bar_indices[tf] += 1
+                    tf_idx = self.last_bar_indices[tf]
+                    sub_tf = df_tf[df_tf["time"] <= tf_open_utc].copy().reset_index(drop=True)
+                    n_tf = len(sub_tf)
+                    sub_tf["bar_index"] = tf_idx - (n_tf - 1 - np.arange(n_tf))
+                    tf_evs = eng_tf.process_bar(sub_tf, tf_idx)
+                    if tf_evs:
+                        self.pending_mtf_events[tf].extend(tf_evs)
+                    self.last_closed_bar_times[tf] = tf_open_utc
+                    logger.info(
+                        f"[MTF] Closed {tf} candle processed ({tf_open_utc.strftime('%Y-%m-%d %H:%M:%S UTC')}) | "
+                        f"Trend: {eng_tf.state.trend} | Phase: {eng_tf.state.phase} | "
+                        f"Active {tf} levels: {len([lv for lv in eng_tf.state.levels if lv.active and not lv.deleted])}"
+                    )
+
         self.update_market_state(df)
 
         # MT5: df.iloc[-1] is the CURRENT FORMING (UNCLOSED) bar
@@ -486,7 +648,7 @@ class LiveTradingLoop:
         completed_bars = df.iloc[:-1]
         latest_closed_bar_time = completed_bars["time"].iloc[-1]
 
-        tf_delta = timeframe_to_timedelta(self.config.TIMEFRAME)
+        tf_delta = timeframe_to_timedelta(exec_tf)
         forming_close_utc = forming_bar_time + tf_delta
         now = time.time()
 
@@ -509,7 +671,7 @@ class LiveTradingLoop:
                 self.last_closed_bar_time = completed_bars["time"].iloc[-1]
             return
 
-        # 4. Detect newly completed candles since self.last_closed_bar_time
+        # 5. Detect newly completed M5 candles since self.last_closed_bar_time
         if self.last_closed_bar_time is None:
             new_bars = completed_bars.iloc[-1:]
         else:
@@ -524,13 +686,14 @@ class LiveTradingLoop:
                 if self.tracked_positions:
                     pos_summary = f" | Open: {len(self.tracked_positions)} pos (Float: ${sum(p.get('profit', 0.0) for p in self.tracked_positions.values()):+.2f})"
                 logger.info(
-                    f"[POLL] Waiting for next completed candle | Symbol: {self.config.SYMBOL} ({self.config.TIMEFRAME}) | "
+                    f"[POLL] Waiting for next completed candle | Symbol: {self.config.SYMBOL} ({exec_tf}) | "
                     f"Forming: {forming_bar_time.strftime('%H:%M:%S UTC')} (Closes at {forming_close_utc.strftime('%H:%M:%S UTC')}, ~{countdown_str} left) | "
                     f"Last Closed: {last_closed_str} | Execution: {self.verified_mode_str}{pos_summary}"
                 )
             return
 
-        # 4. Process each newly completed candle in chronological order
+        # 6. Process each newly completed M5 candle in chronological order and evaluate MTF setups
+        exec_eng = self.engines[exec_tf]
         for _, bar_row in new_bars.iterrows():
             candle_open_utc = bar_row["time"]
             candle_close_utc = candle_open_utc + tf_delta
@@ -539,7 +702,7 @@ class LiveTradingLoop:
             bar_idx = self.last_bar_index
 
             logger.info(
-                f"[CANDLE] New completed candle detected | Symbol: {self.config.SYMBOL} ({self.config.TIMEFRAME}) | "
+                f"[CANDLE] New completed candle detected | Symbol: {self.config.SYMBOL} ({exec_tf}) | "
                 f"Open: {candle_open_utc.strftime('%Y-%m-%d %H:%M:%S UTC')} | "
                 f"Close: {candle_close_utc.strftime('%Y-%m-%d %H:%M:%S UTC')} | "
                 f"Bar Index: {bar_idx}"
@@ -550,16 +713,31 @@ class LiveTradingLoop:
             n_bars = len(sub_df)
             sub_df["bar_index"] = bar_idx - (n_bars - 1 - np.arange(n_bars))
 
-            active_levels_count = len([lv for lv in self.engine.state.levels if lv.active and not lv.deleted])
+            active_levels_summary = ", ".join(
+                f"{tf}:{len([lv for lv in self.engines[tf].state.levels if lv.active and not lv.deleted])}"
+                for tf in self.level_timeframes
+            )
             logger.info(
                 f"[STRATEGY] Evaluating candle {candle_open_utc.strftime('%H:%M:%S UTC')} | "
-                f"Active levels: {active_levels_count} | Trend: {self.engine.state.trend} | Phase: {self.engine.state.phase}"
+                f"Active levels ({active_levels_summary}) | {exec_tf} Trend: {exec_eng.state.trend} | Phase: {exec_eng.state.phase}"
             )
 
-            events = self.engine.process_bar(sub_df, bar_idx)
+            events = exec_eng.process_bar(sub_df, bar_idx)
+            self.pending_mtf_events[exec_tf] = list(events or [])
             sig = self.signal_generator.generate_signal(
-                self.engine.state, events, sub_df, bar_idx, self.config.TAP_SOURCE
+                exec_eng.state,
+                events,
+                sub_df,
+                bar_idx,
+                self.config.TAP_SOURCE,
+                mtf_engines=self.engines,
+                mtf_events=self.pending_mtf_events,
+                level_timeframes=self.level_timeframes,
+                execution_tf=exec_tf,
+                stop_on_tap=self.config.STOP_ON_TAP,
+                stop_iss_34_by_wick_tap=self.config.STOP_ISS_34_BY_WICK_TAP,
             )
+            self.pending_mtf_events = {tf: [] for tf in self.level_timeframes}
 
             self.last_closed_bar_time = candle_open_utc
 
@@ -572,17 +750,19 @@ class LiveTradingLoop:
                 logger.info(f"[SIGNAL] Duplicate signal skipped: {sig_key} on candle {candle_open_utc} (already processed)")
                 continue
 
+            source_tf = (sig.confidence_metadata or {}).get("source_timeframe") or sig.source_timeframe or exec_tf
             # Record and execute fresh live signal
             self._persist_signal(sig_key, {
                 "source": "LIVE",
                 "time": str(candle_open_utc),
                 "direction": sig.direction,
+                "source_timeframe": source_tf,
                 "component": sig.strategy_component,
                 "entry": sig.entry_price
             })
 
             logger.info(
-                f"[SIGNAL] Fresh signal detected: ID={sig.signal_id} | Direction={sig.direction} | "
+                f"[SIGNAL] Fresh signal detected: ID={sig.signal_id} | SourceTF={source_tf} | Direction={sig.direction} | "
                 f"Strategy={sig.strategy_component} | Entry={sig.entry_price:.5f} | "
                 f"SL={sig.stop_loss:.5f} | TP={sig.take_profit:.5f} | Candle Open: {candle_open_utc}"
             )
@@ -591,11 +771,12 @@ class LiveTradingLoop:
 
     def _handle_signal(self, sig: Signal):
         """Handle pre-trade risk checks and order execution with database audit logging."""
+        source_tf = (sig.confidence_metadata or {}).get("source_timeframe") or sig.source_timeframe or sig.timeframe
         # Log signal to CSV
         log_signal_to_csv({
             "timestamp": str(sig.timestamp),
             "symbol": sig.symbol,
-            "timeframe": sig.timeframe,
+            "timeframe": f"{sig.timeframe} ({source_tf})" if source_tf != sig.timeframe else sig.timeframe,
             "signal_id": sig.signal_id,
             "direction": sig.direction,
             "entry": sig.entry_price,
@@ -613,7 +794,7 @@ class LiveTradingLoop:
                     signal_uuid=sig.signal_id,
                     symbol=sig.symbol,
                     direction=sig.direction,
-                    strategy_component=sig.strategy_component,
+                    strategy_component=f"{source_tf}:{sig.strategy_component}",
                     entry_price=sig.entry_price,
                     stop_loss=sig.stop_loss,
                     take_profit=sig.take_profit,
@@ -624,7 +805,7 @@ class LiveTradingLoop:
                 ExecutionEventRepository(db).log_event(
                     signal_id=db_sig_id,
                     event_type="SIGNAL_GENERATED",
-                    message=f"Signal {sig.direction} generated by {sig.strategy_component}"
+                    message=f"Signal {sig.direction} generated by [{source_tf}] {sig.strategy_component}"
                 )
         except Exception as e:
             logger.debug(f"[DATABASE] Signal record note: {e}")
@@ -727,7 +908,7 @@ class LiveTradingLoop:
                 "sl": sig.stop_loss,
                 "tp": sig.take_profit,
                 "retcode": 10009,
-                "result_comment": "SIMULATED_PAPER"
+                "result_comment": f"SIMULATED_PAPER|{source_tf}|{sig.strategy_component}"
             })
 
             try:
@@ -755,18 +936,20 @@ class LiveTradingLoop:
         order_mode_str = "demo" if "DEMO" in self.verified_mode_str.upper() else "live"
         logger.info(
             f"[ORDER] Submitting {order_mode_str} order: {sig.direction} {volume} Lots on {sig.symbol} "
-            f"(Entry: {sig.entry_price:.5f}, SL: {sig.stop_loss:.5f}, TP: {sig.take_profit:.5f})"
+            f"(TriggerTF: {source_tf}, Component: {sig.strategy_component}, Entry: {sig.entry_price:.5f}, "
+            f"SL: {sig.stop_loss:.5f}, TP: {sig.take_profit:.5f})"
         )
         try:
             with SessionLocal() as db:
                 ExecutionEventRepository(db).log_event(
                     signal_id=db_sig_id,
                     event_type="ORDER_SUBMITTED",
-                    message=f"Submitting {order_mode_str} order to MT5"
+                    message=f"Submitting {order_mode_str} order to MT5 (TriggerTF={source_tf})"
                 )
         except Exception:
             pass
 
+        order_comment = f"Bot_{source_tf}_{sig.strategy_component}"[:31]
         res = self.execution.send_order(
             symbol=sig.symbol,
             order_type=sig.direction,
@@ -774,7 +957,7 @@ class LiveTradingLoop:
             price=sig.entry_price,
             sl=sig.stop_loss,
             tp=sig.take_profit,
-            comment=f"Bot_{sig.strategy_component}"
+            comment=order_comment
         )
         if not res:
             logger.error("[ORDER] Request rejected: Order execution failed or rejected by MT5.")
@@ -820,7 +1003,7 @@ class LiveTradingLoop:
                         ExecutionEventRepository(db).log_event(
                             signal_id=db_sig_id,
                             event_type="ORDER_MT5_FILLED",
-                            message=f"Order executed on MT5 ticket #{ticket}",
+                            message=f"Order executed on MT5 ticket #{ticket} (TriggerTF={source_tf})",
                             mt5_retcode=retcode
                         )
                 except Exception as e:

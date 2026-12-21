@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Optional, List
+from typing import Any, Optional, List
 from enum import Enum
 
 @dataclass
@@ -35,6 +35,7 @@ class Level:
     anaLossPrice: Optional[float] = None
     tapped: bool = False
     tappedBar: Optional[int] = None
+    bornTime: Optional[Any] = None
 
 @dataclass
 class FVGLevel:
